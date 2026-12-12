@@ -134,21 +134,26 @@ if (getRversion() < "4.4.0") `%||%` <- function(a, b) if (is.null(a)) b else a
 
 # Negative missing-type codes (-1 Not applicable, -8 Don't know, -9 Refused...)
 # among the values `v`: labelled negative values, plus unlabelled ones from
-# getOption("browse.missing_codes", -9:-1) -- the latter only when every
+# getOption("browse.missing_codes", .bw_default_codes) -- the latter only when every
 # negative value of the variable is one of them, so variables with genuine
 # negative values (z-scores, differences with other negatives) are left alone.
+# -1 to -9, and the -9x, -99x and -999x codes some datasets use (-99, -999...)
+.bw_default_codes <- c(-9:-1, -99:-91, -999:-991, -9999:-9991)
 .bw_miss_codes <- function(v, codes) {
   lab <- codes[!is.na(codes) & codes < 0]
   neg <- unique(v[!is.na(v) & v < 0])
-  set <- getOption("browse.missing_codes", -9:-1)
+  set <- getOption("browse.missing_codes", .bw_default_codes)
   if (length(neg) && all(neg %in% c(set, lab))) union(lab, neg) else lab
 }
 
 # Which non-missing values form the base for Percent, the histogram and the
 # summary statistics:
 #   "auto": all except negative missing-type codes (.bw_miss_codes(): the
-#           value labels' negative codes, or unlabelled -1 to -9).
+#           value labels' negative codes, or unlabelled ones such as -1 to
+#           -9 and -999).
 #           Genuine negative values (e.g. z-scores) are kept.
+#   "list": all except the values the user listed (`codes` are then those
+#           values, positive or negative; see .bw_parse_values())
 #   "min":  values >= min (min left blank: all values)
 #   "all":  all non-missing values
 # Missing values (NA) are never in the base.
@@ -156,23 +161,50 @@ if (getRversion() < "4.4.0") `%||%` <- function(a, b) if (is.null(a)) b else a
   ok <- !is.na(v)
   switch(base,
     all = ok,
+    list = ok & !(v %in% codes),
     min = if (is.null(min) || is.na(min)) ok else ok & v >= min,
     ok & !(v < 0 & v %in% codes))
 }
 
-.bw_base_text <- function(base, min) {
+.bw_base_text <- function(base, min, excl = numeric()) {
   switch(base,
     all = "all non-missing values",
+    list = if (!length(excl)) "all non-missing values (no values listed)"
+           else paste0("non-missing values except ",
+                       paste(.bw_fmt_num(utils::head(sort(excl), 12)), collapse = ", "),
+                       if (length(excl) > 12) ", \u2026"),
     min = if (is.null(min) || is.na(min)) "all non-missing values"
           else paste0("values \u2265 ", .bw_fmt_num(min)),
     "non-missing values except negative codes")
+}
+
+# Values typed in "Excl. values": numbers separated by commas or spaces, and
+# whole-number ranges a:b, e.g. "-9:-1, 99, 999". Returns the values and
+# the parts that are not numbers.
+.bw_parse_values <- function(txt) {
+  parts <- strsplit(trimws(txt %||% ""), "[,;[:space:]]+")[[1]]
+  parts <- parts[nzchar(parts)]
+  vals <- list(); bad <- character()
+  for (p in parts) {
+    r <- regmatches(p, regexec("^(-?[0-9.]+):(-?[0-9.]+)$", p))[[1]]
+    if (length(r) == 3) {
+      a <- suppressWarnings(as.numeric(r[2])); b <- suppressWarnings(as.numeric(r[3]))
+      if (!anyNA(c(a, b)) && a == round(a) && b == round(b) && abs(b - a) <= 1e5)
+        vals[[length(vals) + 1]] <- seq(a, b)
+      else bad <- c(bad, p)
+    } else {
+      x <- suppressWarnings(as.numeric(p))
+      if (is.na(x)) bad <- c(bad, p) else vals[[length(vals) + 1]] <- x
+    }
+  }
+  list(values = unique(unlist(vals) %||% numeric()), bad = bad)
 }
 
 # Frequency table for a numeric (or labelled numeric) variable. Every value
 # is listed with its count; Percent uses only values in the base (blank for
 # excluded values and missing); "% all" uses all observations.
 .bw_freq_num <- function(x, vl, base = "auto", min = 0, n_all = length(x),
-                         max_rows = 100) {
+                         max_rows = 100, excl = numeric()) {
   v <- as.vector(unclass(x)); miss <- is.na(v)
   # User-defined missing values (haven::labelled_spss na_values/na_range):
   # is.na(x) is TRUE for them but they still have a value. Listed by value,
@@ -188,7 +220,8 @@ if (getRversion() < "4.4.0") `%||%` <- function(a, b) if (is.null(a)) b else a
   value <- ifelse(is.na(lab), vtxt, paste0("[", vtxt, "] ", lab))
   is_una <- vals %in% user_na
   value[is_una] <- paste(value[is_una], "(missing)")
-  inb <- .bw_in_base(vals, .bw_miss_codes(vals, codes), base, min) & !is_una
+  inb <- .bw_in_base(vals, if (identical(base, "list")) excl else .bw_miss_codes(vals, codes),
+                     base, min) & !is_una
   if (any(miss)) {                                      # missing, split by tag
     tg <- if (is.double(v)) haven::na_tag(x[miss]) else rep(NA_character_, sum(miss))
     key <- ifelse(is.na(tg), "", tg)
@@ -313,7 +346,7 @@ if (getRversion() < "4.4.0") `%||%` <- function(a, b) if (is.null(a)) b else a
 # other types: frequencies). Other types get a bar per value with "hist",
 # unless they have more than `max_bars` distinct values.
 .bw_var_details <- function(df, var, base = "auto", min = 0, view = "auto",
-                            missing = "na", max_bars = 50) {
+                            missing = "na", max_bars = 50, excl = numeric()) {
   x <- df[[var]]
   n <- length(x); n_miss <- sum(is.na(x))   # NA, tagged NA, user-defined missing
   vl <- if (haven::is.labelled(x)) labelled::val_labels(x) else NULL
@@ -333,12 +366,15 @@ if (getRversion() < "4.4.0") `%||%` <- function(a, b) if (is.null(a)) b else a
     out$numeric <- TRUE
     v <- as.vector(unclass(x))
     lv <- if (length(vl)) as.vector(unclass(vl)) else numeric()
-    codes <- .bw_miss_codes(v, lv[!is.na(lv)])
+    # Missing-value codes: the values listed in "Excl. values" when that is
+    # the Percent base, otherwise negative codes (-1 Not applicable, -8 Don't
+    # know, ...: the codes the default base leaves out).
+    listed_base <- identical(base, "list")
+    codes <- if (listed_base) excl else .bw_miss_codes(v, lv[!is.na(lv)])
     is_na <- is.na(x)
-    # "Missing": NA only (default), or NA plus negative codes
-    # (-1 Not applicable, -8 Don't know, ...: the same codes the default
-    # Percent base leaves out).
-    is_code <- !is_na & v < 0 & v %in% codes
+    # "Missing": NA only (default), or NA plus those codes.
+    is_code <- !is_na & v %in% codes & (listed_base | v < 0)
+    out$code_kind <- if (listed_base) "listed values" else "negative codes"
     out$n_code <- sum(is_code)
     if (identical(missing, "codes")) {
       out$missing <- "codes"
@@ -353,9 +389,9 @@ if (getRversion() < "4.4.0") `%||%` <- function(a, b) if (is.null(a)) b else a
     out$view <- if (view %in% c("freq", "hist")) view
                 else if (length(unique(vb)) > 30) "hist" else "freq"
     out$base_note <- sprintf("Base: %s (n = %s). %s excluded, %s missing.",
-      .bw_base_text(base, min), .bw_count(length(vb)), .bw_count(n_excl), .bw_count(n_miss))
+      .bw_base_text(base, min, excl), .bw_count(length(vb)), .bw_count(n_excl), .bw_count(n_miss))
     if (out$view == "freq") {
-      out$freq <- .bw_freq_num(x, vl, base, min)
+      out$freq <- .bw_freq_num(x, vl, base, min, excl = excl)
     } else {
       out$stats <- .bw_stats(vb)
       out$hist <- vb
@@ -697,6 +733,7 @@ table.dataTable.no-footer { border-bottom: none !important; }
 .bw-det-ctrls .form-group, .bw-det-ctrls .shiny-input-container { margin: 0; width: auto !important; }
 .bw-det-ctrls select.form-control { height: 24px; padding: 0 4px; width: auto; }
 .bw-det-ctrls input.form-control { height: 24px; padding: 0 4px; width: 58px; }
+.bw-det-ctrls #pct_excl { width: 130px; }
 .bw-det-ctrls input:disabled, .bw-min-lab.bw-off { opacity: .4; }
 .form-control[disabled] { background: var(--chrome); }
 .bw-ctl-lab { color: var(--muted); }
@@ -782,8 +819,10 @@ $(document).on('keydown', '#search', function(e) {
 });
 // ---- Details controls ----
 function bwMinState() {
-  var on = $('#pct_base').val() === 'min';
+  var b = $('#pct_base').val(), on = b === 'min';
   $('#pct_min').prop('disabled', !on); $('.bw-min-lab').toggleClass('bw-off', !on);
+  $('.bw-min-grp').css('display', b === 'list' ? 'none' : 'contents');
+  $('.bw-excl-grp').css('display', b === 'list' ? 'contents' : 'none');
 }
 Shiny.addCustomMessageHandler('bw_det_ctrls', function(m) {
   $('#bw-det-ctrls').css('display', m.show ? 'flex' : 'none').toggleClass('bw-cat', !m.num);
@@ -1065,18 +1104,23 @@ Shiny.addCustomMessageHandler('bw_closed', function(m) {
               shiny::span(class = "bw-num-only",
               shiny::span(class = "bw-ctl-lab", "Percent of"),
               shiny::selectInput("pct_base", NULL, selectize = FALSE, width = "auto",
-                choices = c("Excl. negative codes" = "auto", "Values \u2265 min" = "min",
-                            "All values" = "all"),
+                choices = c("Excl. negative codes" = "auto", "Excl. values\u2026" = "list",
+                            "Values \u2265 min" = "min", "All values" = "all"),
                 selected = getOption("browse.percent_base", "auto")),
-              shiny::span(class = "bw-ctl-lab bw-min-lab", "min"),
-              shiny::numericInput("pct_min", NULL, value = getOption("browse.percent_min", 0),
-                                  width = "64px")),
+              shiny::span(class = "bw-min-grp",
+                shiny::span(class = "bw-ctl-lab bw-min-lab", "min"),
+                shiny::numericInput("pct_min", NULL, value = getOption("browse.percent_min", 0),
+                                    width = "64px")),
+              shiny::span(class = "bw-excl-grp", style = "display:none;",
+                title = "Values to leave out, e.g. -9:-1, 99, 999 (a:b is a range)",
+                shiny::textInput("pct_excl", NULL, value = getOption("browse.exclude_values", ""),
+                                 placeholder = "e.g. -9:-1, 99", width = "130px"))),
               shiny::div(class = "bw-seg",
                 shiny::radioButtons("det_view", NULL, inline = TRUE,
                   choices = c(Auto = "auto", Freq = "freq", Hist = "hist"),
                   selected = getOption("browse.details_view", "auto"))),
               shiny::span(class = "bw-ctl-grp bw-num-only",   # label + toggle wrap together
-                title = "Count negative codes (e.g. -1 Not applicable, -9 Refused) as missing",
+                title = "Count missing-value codes as missing: negative codes (e.g. -1 Not applicable, -9 Refused), or the listed values with Percent of: Excl. values",
                 shiny::span(class = "bw-ctl-lab", "Missing"),
                 shiny::div(class = "bw-seg",
                   shiny::radioButtons("miss_mode", NULL, inline = TRUE,
@@ -1564,11 +1608,18 @@ Shiny.addCustomMessageHandler('bw_closed', function(m) {
     })
 
     # --- Details panel --------------------------------------------------------
+    excl_txt <- shiny::debounce(shiny::reactive(input$pct_excl %||% ""), 400)
+    excl_vals <- shiny::reactive(.bw_parse_values(excl_txt()))
     details <- shiny::reactive({
       v <- selected_var(); shiny::req(v, rv$df)
-      .bw_var_details(rv$df, v, base = input$pct_base %||% "auto",
+      d <- .bw_var_details(rv$df, v, base = input$pct_base %||% "auto",
                       min = input$pct_min %||% 0, view = input$det_view %||% "auto",
-                      missing = input$miss_mode %||% "na")
+                      missing = input$miss_mode %||% "na", excl = excl_vals()$values)
+      bad <- excl_vals()$bad
+      if (identical(input$pct_base, "list") && length(bad) && !is.null(d$base_note))
+        d$base_note <- paste0(d$base_note, " Not understood (ignored): ",
+                              paste(bad, collapse = ", "), ".")
+      d
     })
     # Show the details controls once a variable is selected; Percent of and
     # Missing only for numeric variables.
@@ -1588,7 +1639,7 @@ Shiny.addCustomMessageHandler('bw_closed', function(m) {
                              format(d$n, big.mark = ","),
                              paste0(sprintf("%s (%.1f%%)", format(d$n_miss, big.mark = ","),
                                             if (d$n) 100 * d$n_miss / d$n else 0),
-                                    if (d$missing == "codes") ", NA + negative codes" else "")))
+                                    if (d$missing == "codes") paste(", NA +", d$code_kind) else "")))
       kv_rows <- lapply(seq_len(nrow(kv)), function(i)
         htmltools::tags$tr(htmltools::tags$td(kv$k[i]),
                            htmltools::tags$td(class = if (i == 1) "bw-code", kv$v[i])))
@@ -1919,8 +1970,14 @@ browse_data <- function() invisible(.bw_state$df)
 #'   in-app theme switch is used (saved with the remembered folder).
 #' * `browse.percent_base` (`"auto"`): values behind Percent, the histogram
 #'   and the statistics: `"auto"` (all but negative missing-type codes),
-#'   `"min"` (values at or above `browse.percent_min`) or `"all"`.
-#' * `browse.missing_codes` (`-9:-1`): unlabelled negative values treated as
+#'   `"list"` (all but the values in `browse.exclude_values`), `"min"`
+#'   (values at or above `browse.percent_min`) or `"all"`.
+#' * `browse.exclude_values` (`""`): values for `"list"` ("Excl. values" in
+#'   the app), positive or negative, e.g. `"-9:-1, 99, 999"` (`a:b` is a
+#'   range of whole numbers). With it, Missing "NA + codes" also counts these
+#'   values as missing.
+#' * `browse.missing_codes` (`c(-9:-1, -99:-91, -999:-991, -9999:-9991)`):
+#'   unlabelled negative values treated as
 #'   missing-type codes by `"auto"` and by Missing "NA + codes". Labelled
 #'   negative values always are. Unlabelled ones only when all of a
 #'   variable's negative values are in this set, so variables with genuine

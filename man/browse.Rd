@@ -68,8 +68,14 @@ Defaults can be set with \code{\link[=options]{options()}}, e.g. in \verb{~/.Rpr
 in-app theme switch is used (saved with the remembered folder).
 \item \code{browse.percent_base} (\code{"auto"}): values behind Percent, the histogram
 and the statistics: \code{"auto"} (all but negative missing-type codes),
-\code{"min"} (values at or above \code{browse.percent_min}) or \code{"all"}.
-\item \code{browse.missing_codes} (\code{-9:-1}): unlabelled negative values treated as
+\code{"list"} (all but the values in \code{browse.exclude_values}), \code{"min"}
+(values at or above \code{browse.percent_min}) or \code{"all"}.
+\item \code{browse.exclude_values} (\code{""}): values for \code{"list"} ("Excl. values" in
+the app), positive or negative, e.g. \code{"-9:-1, 99, 999"} (\code{a:b} is a
+range of whole numbers). With it, Missing "NA + codes" also counts these
+values as missing.
+\item \code{browse.missing_codes} (\code{c(-9:-1, -99:-91, -999:-991, -9999:-9991)}):
+unlabelled negative values treated as
 missing-type codes by \code{"auto"} and by Missing "NA + codes". Labelled
 negative values always are. Unlabelled ones only when all of a
 variable's negative values are in this set, so variables with genuine

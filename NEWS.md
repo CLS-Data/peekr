@@ -11,9 +11,14 @@
   variables are embedded (the first Ollama request can take a minute while
   the model loads); the variables are embedded as soon as it is set up.
 * *Excl. negative codes* and Missing *NA + codes* also cover unlabelled
-  negative codes: -1 to -9 when those are a variable's only negative values
+  negative codes: -1 to -9, -91 to -99, -991 to -999 and -9991 to -9999,
+  when those are a variable's only negative values
   (set with `options(browse.missing_codes)`). Before, only labelled negative
   values counted. Variables with other negative values keep them.
+* New *Excl. values…* choice under Percent of: type the values to leave
+  out, positive or negative (e.g. `-9:-1, 99, 999`), for missing-value codes
+  the default doesn't catch. Missing *NA + codes* then counts those values
+  as missing. Default with `options(browse.exclude_values)`.
 * Open .dta, when the app is in a web browser rather than the RStudio or
   Positron Viewer, uses the system file dialog and brings it to the front
   (on macOS). The app says a dialog is open (it may still be behind the

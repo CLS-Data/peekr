@@ -139,9 +139,13 @@ it has three settings:
 - **Percent of** chooses the values behind the Percent column, the histogram
   and the statistics. The default, *Excl. negative codes*, leaves out
   missing-value codes: negative values that have a value label, and
-  unlabelled -1 to -9 when those are a variable's only negative values. It
-  keeps genuine negative values such as z-scores. *Values ≥ min* uses a minimum you
-  type; *All values* uses every non-missing value. Excluded values are still
+  unlabelled codes (-1 to -9, -91 to -99, -991 to -999 and -9991 to -9999)
+  when those are a variable's only negative values. It
+  keeps genuine negative values such as z-scores. *Excl. values…* leaves out
+  values you type, positive or negative, for codes the default doesn't
+  catch: for example `-9:-1, 99, 999` (`a:b` is a range of whole numbers).
+  *Values ≥ min* uses a minimum you type; *All values* uses every
+  non-missing value. Excluded values are still
   listed, greyed, with their count and "% all". **Cum. %** (cumulative
   percent) uses the same values and reaches 100 at the last value included.
 - **Auto / Freq / Hist** chooses between a frequency table and a histogram.
@@ -149,7 +153,8 @@ it has three settings:
   Descriptive statistics (N, mean, SD, min, max and percentiles) appear under
   the histogram, followed by the values it leaves out.
 - **Missing: NA / NA + codes** chooses whether the Missing count also
-  includes the same negative codes, with a breakdown by code. Values that
+  includes the same codes (the negative codes, or the values you listed
+  under *Excl. values…*), with a breakdown by code. Values that
   haven treats as missing (`NA`, tagged `NA`, and SPSS-style user-defined
   missing values) are always counted.
 
@@ -186,11 +191,12 @@ Set defaults with `options()`, for example in `~/.Rprofile`:
 options(
   browse.theme        = "auto",   # or "light", "dark"; default: last choice
   browse.background   = TRUE,     # FALSE: blocking gadget
-  browse.percent_base = "auto",   # or "min", "all"
+  browse.percent_base = "auto",   # or "list", "min", "all"
+  browse.exclude_values = "",     # for "list", e.g. "-9:-1, 99, 999"
   browse.percent_min  = 0,
   browse.details_view = "auto",   # or "freq", "hist"
   browse.missing      = "na",     # or "codes"
-  browse.missing_codes = -9:-1,   # unlabelled negative codes
+  browse.missing_codes = c(-9:-1, -99:-91, -999:-991, -9999:-9991),
   browse.remember_dir = TRUE,
   # natural-language search (experimental)
   browse.nl_provider  = "openrouter",              # or "ollama"

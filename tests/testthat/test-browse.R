@@ -516,7 +516,9 @@ test_that("unlabelled negative codes count as missing codes; genuine negatives k
                   chg = c(-3, -1, 0, 2, 5, -12, 1, 0))
   expect_setequal(.bw_miss_codes(ages, numeric()), c(-1, -8, -9))
   expect_length(.bw_miss_codes(d$z, numeric()), 0)          # other negatives: genuine
-  expect_length(.bw_miss_codes(d$chg, numeric()), 0)        # -12 is outside -9:-1
+  expect_length(.bw_miss_codes(d$chg, numeric()), 0)        # -12 is not a code
+  expect_setequal(.bw_miss_codes(c(5, 10, -999, -998, -99, -1), numeric()), c(-999, -998, -99, -1))
+  expect_length(.bw_miss_codes(c(5, -999, -500), numeric()), 0)   # -500: genuine
   # labelled codes still count, alongside unlabelled ones
   expect_setequal(.bw_miss_codes(c(1, -1, -7), c(`Refused` = -9)), c(-9, -1, -7))
 
@@ -530,4 +532,35 @@ test_that("unlabelled negative codes count as missing codes; genuine negatives k
   ok(length(.bw_var_details(d, "z", view = "hist")$hist) == 7, "z-scores keep negatives")
   old <- options(browse.missing_codes = c(-1, -8)); on.exit(options(old))
   ok(length(.bw_var_details(d, "age", view = "hist")$hist) == 7, "option narrows the set")
+})
+
+test_that("Excl. values: user-listed codes, positive or negative", {
+  p <- .bw_parse_values("-9:-7, 99 999;  -1,abc 2:x")
+  expect_setequal(p$values, c(-9, -8, -7, 99, 999, -1))
+  expect_equal(p$bad, c("abc", "2:x"))
+  expect_length(.bw_parse_values("")$values, 0)
+
+  d <- data.frame(x = c(1, 2, 3, 99, 99, 999, -8, NA))
+  h <- .bw_var_details(d, "x", base = "list", view = "hist", excl = c(99, 999))
+  ok(identical(sort(h$hist), c(-8, 1, 2, 3)), "listed values left out, others kept")
+  ok(grepl("except 99, 999 (n = 4). 3 excluded", h$base_note, fixed = TRUE), h$base_note)
+  ok(all(c("99", "999") %in% h$excluded$table$Value) &&
+       !any(grepl("Other", h$excluded$table$Value)), "listed values shown one by one")
+  f <- .bw_var_details(d, "x", base = "list", view = "freq", excl = 99)$freq$table
+  ok(f$Percent[f$Value == "99"] == "" && f$Percent[f$Value == "1"] == "20.0", "Percent base")
+  m <- .bw_var_details(d, "x", base = "list", missing = "codes", excl = c(99, -8))
+  ok(m$n_miss == 4 && m$code_kind == "listed values", "NA + codes uses the listed values")
+  ok(.bw_var_details(d, "x", base = "list", excl = numeric())$base_note |>
+       grepl(pattern = "no values listed"), "nothing listed: all values")
+
+  testServer(.bw_server(d, NULL, "d"), {
+    session$setInputs(search = ""); session$elapse(500)
+    session$setInputs(pct_base = "list", pct_excl = "99, 999, zz", det_view = "hist",
+                      miss_mode = "codes")
+    session$elapse(500)
+    session$setInputs(vars_rows_selected = 1)
+    ok(identical(sort(details()$hist), c(-8, 1, 2, 3)), "server: listed values excluded")
+    ok(grepl("Not understood (ignored): zz", details()$base_note, fixed = TRUE), "bad entry noted")
+    ok(grepl("NA + listed values", as.character(output$details$html), fixed = TRUE), "Missing says listed values")
+  })
 })
