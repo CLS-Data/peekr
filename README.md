@@ -26,7 +26,10 @@ a cell selects its variable and shows its frequencies</figcaption>
 - **Variable search** across names, variable labels and value labels
   (regular expressions). Click a cell in the grid to jump to its
   variable. Select several variables and copy their names as
-  `c("x", "y")` or `x, y`.
+  `c("x", "y")` or `x, y`. Experimental: search in plain English, using
+  an embedding model from OpenRouter (your own key) or Ollama. Only
+  metadata is sent, never data; check your data access conditions allow
+  it (see the vignette).
 - **Details** for each variable: labels, missing values, frequencies or
   a histogram with descriptive statistics, with percent and cumulative
   percent. Negative missing-value codes (`-9 Refused`,

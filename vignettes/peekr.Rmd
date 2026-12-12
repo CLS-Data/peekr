@@ -94,6 +94,41 @@ selected names, ready for `df[c("x", "y")]` or `select(x, y)`.
 Drag the bars between the panes to resize them (double-click a bar to reset);
 the sizes are remembered.
 
+### Natural-language search (experimental)
+
+Switch the search to **Natural language** to describe what you are looking
+for in plain English, such as *how much the household earns*, and press
+Enter. Every variable is ranked by how closely its metadata matches, best
+first, with a similarity score; the top 25 count as matches for **Show only
+matching columns in the grid**. Results can be wrong or miss things, so check
+them.
+
+It uses an embedding model, from either:
+
+- **OpenRouter**, with your own API key. The default model,
+  `qwen/qwen3-embedding-8b`, costs less than a US cent for a dataset with a
+  few thousand variables. Set the key in `OPENROUTER_API_KEY`
+  (for example in `~/.Renviron`), or type it in the app, where it is kept for
+  the R session only and never saved.
+- **Ollama** on your computer, with any embedding model you have installed
+  (for example `ollama pull qwen3-embedding:0.6b`). Nothing leaves your
+  machine.
+
+It needs the curl and jsonlite packages. The first search embeds every
+variable, which takes a few seconds; later searches only embed the query.
+
+**What is sent:** variable names, variable labels, value labels and factor
+levels, and your search text. Never data values.
+
+**Make sure this is allowed for your data.** For CLS data, the
+CLS Research Data Access Framework (section 7.6) allows only variable names and structures from publicly
+available CLS metadata and data dictionaries to be sent to cloud AI services
+such as OpenRouter. Do not use OpenRouter for data released through the CLS
+Data Access Committee, unreleased data, or data in a secure environment; use
+Ollama on your own computer instead, if that is permitted. Declare any use of
+AI tools in your data access application. Other data owners have their own
+rules. The app asks you to confirm this each time you switch it on.
+
 ## Variable details
 
 ![The dark theme: a histogram of income with descriptive statistics](browse-dark.jpg)
@@ -154,7 +189,13 @@ options(
   browse.percent_min  = 0,
   browse.details_view = "auto",   # or "freq", "hist"
   browse.missing      = "na",     # or "codes"
-  browse.remember_dir = TRUE
+  browse.remember_dir = TRUE,
+  # natural-language search (experimental)
+  browse.nl_provider  = "openrouter",              # or "ollama"
+  browse.nl_model     = "qwen/qwen3-embedding-8b", # OpenRouter model
+  browse.nl_ollama_model = "qwen3-embedding:0.6b",
+  browse.ollama_host  = "http://localhost:11434",
+  browse.nl_top       = 25
 )
 ```
 

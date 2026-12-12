@@ -47,7 +47,8 @@ or a web browser, in the spirit of Stata's Browse window. It has:
 \item a data grid showing value labels or raw codes, paged on the server so it
 stays fast with millions of rows;
 \item a variable list searchable by name, variable label and value labels
-(regular expressions), with multi-select and buttons to copy the
+(regular expressions, or natural language: experimental, see below),
+with multi-select and buttons to copy the
 selected names as \code{c("x", "y")} or \verb{x, y};
 \item a details pane with labels, missing values, frequencies or a
 histogram with descriptive statistics, and options to set aside negative
@@ -73,7 +74,26 @@ or \code{"hist"}), \code{browse.missing} (\code{"na"} or \code{"codes"}).
 \item \code{browse.remember_dir} (\code{TRUE}): remember the folder of the last file
 opened, across sessions, in a file under \code{\link[tools:userdir]{tools::R_user_dir()}}.
 \item \code{browse.port} (\code{7799}), \code{browse.max_upload} (bytes; for dropped files).
+\item Natural-language search (experimental): \code{browse.nl_provider}
+(\code{"openrouter"} or \code{"ollama"}), \code{browse.nl_model} (OpenRouter model,
+\code{"qwen/qwen3-embedding-8b"}), \code{browse.nl_ollama_model},
+\code{browse.ollama_host} (\code{"http://localhost:11434"}), \code{browse.nl_top} (\code{25}:
+how many top-ranked variables count as matches). Needs the curl and
+jsonlite packages; the OpenRouter key is read from \code{OPENROUTER_API_KEY}
+or typed in the app (kept for the R session only).
 }
+}
+
+\section{Natural-language search}{
+
+The search box can also rank variables by meaning (Natural language,
+experimental), using an embedding model from OpenRouter (with your own API
+key) or from Ollama on your computer. Variable names, variable labels, value
+labels and factor levels are sent, never data values. Make sure this is
+allowed for your data: for CLS data, the CLS Research Data Access Framework
+allows only metadata from publicly available CLS data dictionaries to be
+sent to cloud AI services, and any use of AI tools must be declared in your
+data access application.
 }
 
 \examples{

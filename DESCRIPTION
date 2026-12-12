@@ -20,7 +20,7 @@ Encoding: UTF-8
 Depends: R (>= 4.1)
 Imports: shiny, miniUI, DT, haven, labelled, rstudioapi, rlang,
     htmltools, tidyselect, later, httpuv, graphics, stats, tools, utils
-Suggests: knitr, rmarkdown, testthat (>= 3.0.0), tibble
+Suggests: curl, jsonlite, knitr, rmarkdown, testthat (>= 3.0.0), tibble
 VignetteBuilder: knitr
 Config/testthat/edition: 3
 LazyData: true

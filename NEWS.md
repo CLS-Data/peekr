@@ -1,5 +1,12 @@
 # peekr (development version)
 
+* Experimental natural-language variable search: switch the search to
+  Natural language, describe what you are looking for and press Enter.
+  Variables are ranked by similarity using embeddings from OpenRouter (your
+  own API key) or a local Ollama model. Only metadata is sent (names, labels,
+  value labels, factor levels), never data values; the app reminds you to
+  check this is allowed for your data. Needs the curl and jsonlite packages
+  (now in Suggests).
 * The histogram has better default bins. Whole-number variables with up to
   100 distinct values get one bar per value; wider whole-number ranges get
   bars of an equal whole number of values; other variables get round break

@@ -576,6 +576,16 @@ body.bw-dragging .bw-drop { display: flex; }
 .bw-details { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 6px 10px; }
 .bw-search { margin-bottom: 6px; display:flex; flex-direction:column; gap:2px; }
 .bw-search .form-group { margin: 0; }
+.bw-mode-seg .form-group, .bw-mode-seg .shiny-input-container { margin: 0 0 4px 0; width: auto !important; }
+.bw-nl-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 2px; }
+.bw-exp { font-size: 10.5px; font-weight: 600; letter-spacing: .03em; text-transform: uppercase;
+  padding: 0 5px; border-radius: 3px; background: var(--hl); color: var(--text); }
+.bw-warn { border-left: 3px solid #d9a400; background: var(--chrome); padding: 6px 10px; margin: 8px 0; }
+.bw-warn ul { padding-left: 18px; margin: 4px 0 0 0; }
+.modal-content { background: var(--bg); color: var(--text); border-color: var(--border); }
+.modal-header, .modal-footer { border-color: var(--border); }
+.modal-title { font-size: 15px; font-weight: 600; }
+.bw-key-note { color: var(--muted); margin: 0 0 6px 0; }
 .bw-status { color: var(--muted); font-size: 12px; }
 .bw-msg { color: var(--error); font-size: 12px; padding: 0 8px; }
 .bw-msg:not(:empty) .shiny-text-output:not(:empty) { display: block; padding: 4px 0; }
@@ -732,6 +742,18 @@ Shiny.addCustomMessageHandler('bw_file', function(m) {
           m.uploaded ? 'Reload unavailable: a dropped file is an uploaded copy. Use Open .dta to load it from disk.' :
           'Reload: no file loaded');
   $('.bw-tb-name').attr('title', m.path || '');
+});
+// ---- Search mode ----
+// Natural-language search runs on Enter (each search may call an API).
+Shiny.addCustomMessageHandler('bw_search_mode', function(m) {
+  $('#search').attr('placeholder', m.placeholder);
+  $('#bw-nl-bar').css('display', m.nl ? 'flex' : 'none');
+});
+$(document).on('keydown', '#search', function(e) {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    Shiny.setInputValue('search_go', {q: this.value, t: Date.now()}, {priority: 'event'});
+  }
 });
 // ---- Details controls ----
 function bwMinState() {
@@ -981,8 +1003,20 @@ Shiny.addCustomMessageHandler('bw_closed', function(m) {
         # Right: search, variables pane, details pane
         shiny::div(class = "bw-right",
           shiny::div(class = "bw-search",
+            # Search mode: regular expressions, or natural language (experimental;
+            # see R/nlsearch.R), which runs when Enter is pressed.
+            shiny::div(class = "bw-seg bw-mode-seg",
+              shiny::radioButtons("search_mode", NULL, inline = TRUE,
+                choiceNames = list(
+                  shiny::span(title = "Search names, labels and value labels with a regular expression", "Regex"),
+                  shiny::span(title = "Experimental: rank variables by meaning using an embedding model", "Natural language")),
+                choiceValues = c("regex", "nl"), selected = "regex")),
             shiny::textInput("search", NULL, placeholder = "Search names, labels, value labels (regex)",
                              width = "100%"),
+            shiny::div(id = "bw-nl-bar", class = "bw-nl-bar", style = "display:none;",
+              shiny::span(class = "bw-exp", "Experimental"),
+              shiny::span(class = "bw-status", shiny::textOutput("nl_status", inline = TRUE)),
+              shiny::actionLink("nl_settings", "Settings")),
             shiny::checkboxInput("only_matches", "Show only matching columns in the grid", value = FALSE)),
           shiny::div(class = "bw-pane bw-pane-vars",
             # Header: multi-select + copy names (copying happens in the browser, see .bw_js)
@@ -1123,8 +1157,143 @@ Shiny.addCustomMessageHandler('bw_closed', function(m) {
     var_tbl <- shiny::reactive({ rv$version; .bw_var_table(rv$df) })
     search_txt <- shiny::debounce(shiny::reactive(input$search %||% ""), 300)
     search_err <- shiny::reactiveVal("")
+
+    # Natural-language search (experimental; R/nlsearch.R). Settings are
+    # confirmed once per browser session (with the "allowed" check box); the
+    # dialog is pre-filled from earlier choices in this R session.
+    nl_mode <- shiny::reactive(identical(input$search_mode, "nl"))
+    nl_cfg <- shiny::reactiveVal(NULL)
+    nl_scores <- shiny::reactiveVal(NULL)          # named similarities, best first
+    nl_top <- getOption("browse.nl_top", 25)       # how many count as matches
+    shiny::observeEvent(rv$version, nl_scores(NULL), ignoreInit = TRUE)
+    shiny::observeEvent(input$search_mode, {
+      nl <- nl_mode()
+      session$sendCustomMessage("bw_search_mode", list(nl = nl,
+        placeholder = if (nl) "Describe what you are looking for, then press Enter"
+                      else "Search names, labels, value labels (regex)"))
+      nl_scores(NULL)
+      if (nl && is.null(nl_cfg())) show_nl_dialog()
+      else if (nl) run_nl(input$search)
+    }, ignoreInit = TRUE)
+    shiny::observeEvent(input$nl_settings, show_nl_dialog())
+    shiny::observeEvent(input$search, {
+      if (nl_mode() && !nzchar(trimws(input$search %||% ""))) nl_scores(NULL)
+    })
+    shiny::observeEvent(input$search_go, if (nl_mode()) run_nl(input$search_go$q))
+    run_nl <- function(q) {
+      q <- trimws(q %||% ""); cfg <- nl_cfg()
+      if (!nzchar(q) || is.null(cfg) || is.null(rv$df)) { nl_scores(NULL); return(invisible()) }
+      r <- shiny::withProgress(message = "Natural-language search", value = 0.2,
+        tryCatch(.bw_nl_rank(rv$df, q, cfg, progress = function(n)
+          shiny::setProgress(0.4, detail = sprintf("embedding %s variables", .bw_count(n)))),
+          error = function(e) e))
+      if (inherits(r, "error")) {
+        rv$msg <- paste("Natural-language search failed:", .bw_err(r)); nl_scores(NULL)
+      } else { rv$msg <- ""; nl_scores(r) }
+    }
+    output$nl_status <- shiny::renderText({
+      cfg <- nl_cfg()
+      if (is.null(cfg)) return("Not set up.")
+      src <- paste(if (identical(cfg$provider, "ollama")) "Ollama" else "OpenRouter", "\u00b7", cfg$model)
+      s <- nl_scores()
+      if (is.null(s)) paste0(src, ". Press Enter to search.")
+      else sprintf("%s. Ranked by similarity; the top %d count as matches.", src, min(nl_top, length(s)))
+    })
+    show_nl_dialog <- function() {
+      prev <- .bw_state$nl_cfg %||% list(provider = getOption("browse.nl_provider", "openrouter"))
+      miss <- .bw_nl_missing()
+      shiny::showModal(shiny::modalDialog(
+        title = "Natural-language search (experimental)", easyClose = FALSE,
+        shiny::p("Ranks variables by how closely their metadata matches a description in plain",
+                 "English, using an embedding model. It is experimental: check what it finds."),
+        shiny::p(shiny::strong("What is sent:"), "variable names, variable labels, value labels",
+                 "and factor levels, plus your search text. Never data values."),
+        shiny::div(class = "bw-warn",
+          shiny::strong("Make sure this is allowed for your data before you use it."),
+          shiny::tags$ul(
+            shiny::tags$li("The CLS Research Data Access Framework (section 7.6) allows only variable",
+              "names and structures from publicly available CLS metadata and data dictionaries",
+              "to be sent to cloud AI services such as OpenRouter. Do not use OpenRouter for",
+              "data released through the CLS Data Access Committee, unreleased data, or data",
+              "in a secure environment."),
+            shiny::tags$li("Ollama running on this computer keeps the metadata on your machine."),
+            shiny::tags$li("Declare any use of AI tools in your data access application. Other data",
+              "owners have their own rules."))),
+        if (length(miss)) shiny::p(class = "bw-msg", sprintf(
+          "Natural-language search needs the %s package%s: install.packages(%s)",
+          paste(miss, collapse = " and "), if (length(miss) > 1) "s" else "",
+          paste0("c(", paste0('"', miss, '"', collapse = ", "), ")"))),
+        shiny::radioButtons("nl_provider", "Embedding model from", selected = prev$provider,
+          choices = c("OpenRouter (your API key)" = "openrouter", "Ollama (on this computer)" = "ollama")),
+        shiny::conditionalPanel("input.nl_provider == 'openrouter'",
+          shiny::textInput("nl_or_model", "Model", width = "100%",
+            value = if (identical(prev$provider, "openrouter") && length(prev$model)) prev$model
+                    else .bw_nl_default_model("openrouter")),
+          shiny::passwordInput("nl_key", "API key", width = "100%",
+            placeholder = if (nzchar(.bw_state$nl_key %||% "")) "(using the key entered earlier)"
+                          else if (nzchar(Sys.getenv("OPENROUTER_API_KEY"))) "(using OPENROUTER_API_KEY)"
+                          else "sk-or-..."),
+          shiny::p(class = "bw-key-note", "A key typed here is kept in memory for this R session",
+                   "only, never saved. Or set OPENROUTER_API_KEY in your .Renviron.")),
+        shiny::conditionalPanel("input.nl_provider == 'ollama'",
+          shiny::textInput("nl_host", "Ollama address", width = "100%",
+                           value = prev$host %||% .bw_ollama_host()),
+          shiny::uiOutput("nl_ollama_ui")),
+        shiny::checkboxInput("nl_ok", width = "100%",
+          "I have checked that sending this dataset's metadata to the chosen service is allowed"),
+        footer = shiny::tagList(shiny::actionButton("nl_cancel", "Cancel"),
+          shiny::actionButton("nl_confirm", "Use natural language", class = "btn-primary"))))
+    }
+    output$nl_ollama_ui <- shiny::renderUI({
+      host <- input$nl_host %||% .bw_ollama_host()
+      if (length(.bw_nl_missing())) return(NULL)
+      far <- if (!.bw_is_local_host(host)) shiny::p(class = "bw-msg",
+        "This address is not on this computer, so metadata will leave your machine:",
+        "the rules for cloud services apply.")
+      ms <- tryCatch(.bw_ollama_models(host), error = function(e) e)
+      if (inherits(ms, "error"))
+        return(shiny::tagList(far, shiny::p(class = "bw-msg",
+          paste0("Can't reach Ollama at ", host, ". Is it running? (", .bw_err(ms), ")"))))
+      if (!length(ms))
+        return(shiny::tagList(far, shiny::p(class = "bw-msg",
+          "No embedding models found in Ollama. Install one, e.g. ollama pull qwen3-embedding:0.6b")))
+      prev <- .bw_state$nl_cfg
+      sel <- if (identical(prev$provider, "ollama") && isTRUE(prev$model %in% ms)) prev$model
+             else if (.bw_nl_default_model("ollama") %in% ms) .bw_nl_default_model("ollama") else ms[1]
+      shiny::tagList(far, shiny::selectInput("nl_ol_model", "Model", choices = ms, selected = sel))
+    })
+    shiny::observeEvent(input$nl_cancel, {
+      shiny::removeModal()
+      if (is.null(nl_cfg())) shiny::updateRadioButtons(session, "search_mode", selected = "regex")
+    })
+    shiny::observeEvent(input$nl_confirm, {
+      fail <- function(m) shiny::showNotification(m, type = "warning", duration = 6)
+      if (length(.bw_nl_missing())) return(fail("Install the packages listed first."))
+      if (!isTRUE(input$nl_ok)) return(fail("Tick the box to confirm that sending the metadata is allowed."))
+      if (identical(input$nl_provider, "ollama")) {
+        cfg <- list(provider = "ollama", model = input$nl_ol_model %||% "", host = input$nl_host)
+      } else {
+        new_key <- trimws(input$nl_key %||% "")
+        # a key typed now, else one typed earlier in this R session, else the env var
+        key <- if (nzchar(new_key)) new_key else .bw_state$nl_key %||% ""
+        if (!nzchar(key)) key <- Sys.getenv("OPENROUTER_API_KEY")
+        if (!nzchar(key)) return(fail("Enter an OpenRouter API key, or set OPENROUTER_API_KEY."))
+        if (nzchar(new_key)) .bw_state$nl_key <- new_key          # this R session only
+        cfg <- list(provider = "openrouter", model = trimws(input$nl_or_model %||% ""), key = key)
+      }
+      if (!nzchar(cfg$model)) return(fail("Choose a model."))
+      .bw_state$nl_cfg <- cfg[names(cfg) != "key"]                # pre-fills the dialog
+      nl_cfg(cfg); shiny::removeModal()
+      run_nl(input$search)
+    })
+
     matches <- shiny::reactive({
       rv$version
+      if (nl_mode()) {                     # the top-ranked variables
+        s <- nl_scores()
+        if (is.null(s)) return(names(rv$df))
+        return(intersect(names(rv$df), names(s)[seq_len(min(nl_top, length(s)))]))
+      }
       r <- tryCatch(.bw_search_vars(rv$df, search_txt()), error = function(e) e)
       if (inherits(r, "error")) {
         search_err(paste("Search error:", .bw_err(r))); return(names(rv$df))
@@ -1132,7 +1301,15 @@ Shiny.addCustomMessageHandler('bw_closed', function(m) {
       search_err(""); r
     })
     shown_vars <- shiny::reactive({
-      vt <- var_tbl(); vt[vt$name %in% matches(), , drop = FALSE]
+      vt <- var_tbl()
+      s <- if (nl_mode()) nl_scores()
+      if (!is.null(s)) {                   # natural language: all, best first
+        vt <- vt[match(intersect(names(s), vt$name), vt$name), , drop = FALSE]
+        vt <- data.frame(name = vt$name, score = sprintf("%.2f", s[vt$name]),
+                         label = vt$label, stringsAsFactors = FALSE)
+        return(vt)
+      }
+      vt[vt$name %in% matches(), , drop = FALSE]
     })
     # Selection is kept by *name*, so it survives searching: select a variable,
     # change or clear the search, and it stays selected (and highlighted).
@@ -1146,7 +1323,9 @@ Shiny.addCustomMessageHandler('bw_closed', function(m) {
       pre <- which(sv$name %in% shiny::isolate(sel_names()))   # re-select after search
       DT::datatable(sv, rownames = FALSE,
                     selection = list(mode = "multiple", selected = pre),
-                    class = "compact hover", colnames = c("Variable", "Label"),
+                    class = "compact hover",
+                    colnames = if (ncol(sv) > 2) c("Variable", "Score", "Label")
+                               else c("Variable", "Label"),
                     options = list(dom = "t", paging = FALSE, scrollY = "30vh",
                                    scrollX = TRUE, ordering = FALSE,
                                    language = list(emptyTable = "No matching variables")))
@@ -1647,7 +1826,8 @@ browse_data <- function() invisible(.bw_state$df)
 #' * a data grid showing value labels or raw codes, paged on the server so it
 #'   stays fast with millions of rows;
 #' * a variable list searchable by name, variable label and value labels
-#'   (regular expressions), with multi-select and buttons to copy the
+#'   (regular expressions, or natural language: experimental, see below),
+#'   with multi-select and buttons to copy the
 #'   selected names as `c("x", "y")` or `x, y`;
 #' * a details pane with labels, missing values, frequencies or a
 #'   histogram with descriptive statistics, and options to set aside negative
@@ -1670,6 +1850,23 @@ browse_data <- function() invisible(.bw_state$df)
 #' * `browse.remember_dir` (`TRUE`): remember the folder of the last file
 #'   opened, across sessions, in a file under [tools::R_user_dir()].
 #' * `browse.port` (`7799`), `browse.max_upload` (bytes; for dropped files).
+#' * Natural-language search (experimental): `browse.nl_provider`
+#'   (`"openrouter"` or `"ollama"`), `browse.nl_model` (OpenRouter model,
+#'   `"qwen/qwen3-embedding-8b"`), `browse.nl_ollama_model`,
+#'   `browse.ollama_host` (`"http://localhost:11434"`), `browse.nl_top` (`25`:
+#'   how many top-ranked variables count as matches). Needs the curl and
+#'   jsonlite packages; the OpenRouter key is read from `OPENROUTER_API_KEY`
+#'   or typed in the app (kept for the R session only).
+#'
+#' @section Natural-language search:
+#' The search box can also rank variables by meaning (Natural language,
+#' experimental), using an embedding model from OpenRouter (with your own API
+#' key) or from Ollama on your computer. Variable names, variable labels, value
+#' labels and factor levels are sent, never data values. Make sure this is
+#' allowed for your data: for CLS data, the CLS Research Data Access Framework
+#' allows only metadata from publicly available CLS data dictionaries to be
+#' sent to cloud AI services, and any use of AI tools must be declared in your
+#' data access application.
 #'
 #' @param df data frame (or NULL to start empty and load a .dta file).
 #' @param vars optional columns to show, tidyselect style: vars = c(age, sex).

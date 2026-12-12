@@ -389,3 +389,82 @@ test_that("factors and characters: levels and histograms", {
        grepl("N = 0", as.character(output$hist_tip$html)), "hover on an empty level")
   })
 })
+
+test_that("natural-language search: metadata only, ranking, settings", {
+  skip_if_not_installed("curl"); skip_if_not_installed("jsonlite")
+  # Fake embedding service: a few topic dimensions; records what is sent.
+  sent <- new.env(); sent$bodies <- list(); sent$headers <- list()
+  vec <- function(t) c(grepl("income|money|earn", t, TRUE), grepl("\\bage\\b|old", t, TRUE),
+                       grepl("smok|cigar", t, TRUE), 0.05)
+  local_mocked_bindings(.bw_http = function(url, body = NULL, headers = character(), timeout = 120) {
+    sent$bodies[[length(sent$bodies) + 1]] <- body; sent$headers[[length(sent$headers) + 1]] <- headers
+    if (grepl("/api/tags$", url))
+      return(list(models = list(list(name = "nomic-embed-text", capabilities = list("embedding")),
+                                list(name = "llama3", capabilities = list("completion")))))
+    inp <- unlist(body$input)
+    if (grepl("/api/embed$", url)) return(list(embeddings = lapply(inp, vec)))
+    d <- lapply(seq_along(inp), function(i) list(index = i - 1L, embedding = vec(inp[i])))
+    list(data = rev(d))                          # out of order on purpose
+  })
+  .bw_state$nl_cache <- NULL; .bw_state$nl_cfg <- NULL; .bw_state$nl_key <- NULL
+  d <- data.frame(id = 1:3, inc = c(10, 20, 30), smk = c("never smoked", "SECRETVALUE", "daily"),
+                  stringsAsFactors = FALSE)
+  attr(d$inc, "label") <- "Household income"; attr(d$smk, "label") <- "Smoking status (verbatim)"
+  d$age <- haven::labelled(c(30, -9, 40), c(Refused = -9, Ninety = 90), label = "Age at interview")
+  tx <- .bw_var_texts(d)
+  ok(identical(tx[3], "smk: Smoking status (verbatim)") && !any(grepl("SECRETVALUE|never smoked", tx)),
+     "character values are never part of the text")
+  ok(identical(tx[4], "age: Age at interview. Values: Ninety"), paste("negative codes left out:", tx[4]))
+  ok(.bw_is_local_host("http://localhost:11434") && .bw_is_local_host("127.0.0.1:11434") &&
+     !.bw_is_local_host("http://gpu.example.org:11434"), "local Ollama address")
+  ok(identical(.bw_ollama_models("http://localhost:11434"), "nomic-embed-text"), "only embedding models listed")
+  cfg <- list(provider = "openrouter", model = "qwen/qwen3-embedding-8b", key = "test-key")
+  sent$bodies <- list(); sent$headers <- list()
+  m <- .bw_embed(c("income", "age", "smoking"), cfg)
+  ok(which.max(m[1, ]) == 1 && which.max(m[3, ]) == 3 && isTRUE(all.equal(rowSums(m^2), rep(1, 3))),
+     "openrouter: rows back in input order, unit length")
+  ok(identical(sent$headers[[1]][["Authorization"]], "Bearer test-key") && sent$bodies[[1]]$dimensions == 1024,
+     "openrouter: key in header, qwen3 shortened to 1024 dimensions")
+  sent$bodies <- list()
+  s <- .bw_nl_rank(d, "how much money people earn", cfg)
+  ok(names(s)[1] == "inc", paste("ranking:", paste(names(s), collapse = ",")))
+  ok(grepl("^Instruct:", tail(unlist(sent$bodies[[length(sent$bodies)]]$input), 1)), "qwen3 query instruction")
+  n_calls <- length(sent$bodies); .bw_nl_rank(d, "age", cfg)
+  ok(length(sent$bodies) == n_calls + 1, "variable embeddings cached: only the query is sent again")
+  ok(!any(grepl("SECRETVALUE", unlist(lapply(sent$bodies, function(b) b$input)))), "no data values sent")
+
+  testServer(.bw_server(d, NULL, "d"), {
+    session$flushReact()
+    session$setInputs(search_mode = "nl")
+    ok(is.null(nl_cfg()), "dialog first: nothing set up")
+    session$setInputs(nl_provider = "openrouter", nl_or_model = "qwen/qwen3-embedding-8b",
+                      nl_key = "pasted-key", nl_ok = FALSE, nl_confirm = 1)
+    ok(is.null(nl_cfg()), "not without ticking the box")
+    session$setInputs(nl_ok = TRUE, nl_confirm = 2)
+    ok(identical(nl_cfg()$key, "pasted-key") && identical(.bw_state$nl_key, "pasted-key") &&
+       is.null(.bw_state$nl_cfg$key), "key kept for the session, not in the saved settings")
+    session$setInputs(search = "smoking habits", search_go = list(q = "smoking habits", t = 1))
+    sv <- shown_vars()
+    ok(nrow(sv) == 4 && sv$name[1] == "smk" && "score" %in% names(sv), "all variables ranked, best first, with scores")
+    ok(setequal(matches(), names(d)), "fewer than 25 variables: all count as matches")
+    ok(grepl("OpenRouter", output$nl_status) && grepl("Ranked", output$nl_status), output$nl_status)
+    session$setInputs(search = "")
+    ok(is.null(nl_scores()) && nrow(shown_vars()) == 4, "clearing the search clears the ranking")
+    session$setInputs(search_mode = "regex", search = "^inc"); session$elapse(400)
+    ok(identical(matches(), "inc") && !"score" %in% names(shown_vars()), "back to regex")
+  })
+  .bw_state$nl_cache <- NULL; .bw_state$nl_cfg <- NULL; .bw_state$nl_key <- NULL
+})
+
+test_that("natural-language search: OpenRouter key from the environment", {
+  skip_if_not_installed("curl"); skip_if_not_installed("jsonlite")
+  old <- Sys.getenv("OPENROUTER_API_KEY", NA)
+  on.exit(if (is.na(old)) Sys.unsetenv("OPENROUTER_API_KEY") else Sys.setenv(OPENROUTER_API_KEY = old))
+  Sys.setenv(OPENROUTER_API_KEY = "env-key"); .bw_state$nl_key <- NULL
+  testServer(.bw_server(data.frame(x = 1), NULL, "d"), {
+    session$setInputs(search_mode = "nl", nl_provider = "openrouter", nl_or_model = "m",
+                      nl_key = "", nl_ok = TRUE, nl_confirm = 1)
+    ok(identical(nl_cfg()$key, "env-key") && is.null(.bw_state$nl_key), "env var used when no key typed")
+  })
+  .bw_state$nl_cfg <- NULL
+})
