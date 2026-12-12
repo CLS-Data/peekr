@@ -138,8 +138,9 @@ it has three settings:
 
 - **Percent of** chooses the values behind the Percent column, the histogram
   and the statistics. The default, *Excl. negative codes*, leaves out
-  negative values that have a value label (missing-value codes), but keeps
-  genuine negative values such as z-scores. *Values ≥ min* uses a minimum you
+  missing-value codes: negative values that have a value label, and
+  unlabelled -1 to -9 when those are a variable's only negative values. It
+  keeps genuine negative values such as z-scores. *Values ≥ min* uses a minimum you
   type; *All values* uses every non-missing value. Excluded values are still
   listed, greyed, with their count and "% all". **Cum. %** (cumulative
   percent) uses the same values and reaches 100 at the last value included.
@@ -148,7 +149,7 @@ it has three settings:
   Descriptive statistics (N, mean, SD, min, max and percentiles) appear under
   the histogram, followed by the values it leaves out.
 - **Missing: NA / NA + codes** chooses whether the Missing count also
-  includes labelled negative codes, with a breakdown by code. Values that
+  includes the same negative codes, with a breakdown by code. Values that
   haven treats as missing (`NA`, tagged `NA`, and SPSS-style user-defined
   missing values) are always counted.
 
@@ -189,6 +190,7 @@ options(
   browse.percent_min  = 0,
   browse.details_view = "auto",   # or "freq", "hist"
   browse.missing      = "na",     # or "codes"
+  browse.missing_codes = -9:-1,   # unlabelled negative codes
   browse.remember_dir = TRUE,
   # natural-language search (experimental)
   browse.nl_provider  = "openrouter",              # or "ollama"

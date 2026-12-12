@@ -10,6 +10,10 @@
   Requests run in the background, so the app stays usable while the
   variables are embedded (the first Ollama request can take a minute while
   the model loads); the variables are embedded as soon as it is set up.
+* *Excl. negative codes* and Missing *NA + codes* also cover unlabelled
+  negative codes: -1 to -9 when those are a variable's only negative values
+  (set with `options(browse.missing_codes)`). Before, only labelled negative
+  values counted. Variables with other negative values keep them.
 * Open .dta, when the app is in a web browser rather than the RStudio or
   Positron Viewer, uses the system file dialog and brings it to the front
   (on macOS). The app says a dialog is open (it may still be behind the

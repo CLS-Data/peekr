@@ -509,3 +509,25 @@ test_that("Open .dta: system dialog outside the Viewer, button re-enabled after"
     ok(length(calls) == 2 && isTRUE(calls[[2]]), "in the Viewer: RStudio's dialog allowed")
   })
 })
+
+test_that("unlabelled negative codes count as missing codes; genuine negatives kept", {
+  ages <- c(30, 40, 50, -1, -8, -9, NA, 45)                 # no value labels
+  d <- data.frame(age = ages, z = c(-1.2, 0.3, -1, 2, -0.5, 1, NA, 0),
+                  chg = c(-3, -1, 0, 2, 5, -12, 1, 0))
+  expect_setequal(.bw_miss_codes(ages, numeric()), c(-1, -8, -9))
+  expect_length(.bw_miss_codes(d$z, numeric()), 0)          # other negatives: genuine
+  expect_length(.bw_miss_codes(d$chg, numeric()), 0)        # -12 is outside -9:-1
+  # labelled codes still count, alongside unlabelled ones
+  expect_setequal(.bw_miss_codes(c(1, -1, -7), c(`Refused` = -9)), c(-9, -1, -7))
+
+  h <- .bw_var_details(d, "age", view = "hist")
+  ok(identical(sort(h$hist), c(30, 40, 45, 50)), "histogram leaves out -1, -8, -9")
+  ok(grepl("n = 4). 3 excluded, 1 missing", h$base_note, fixed = TRUE), h$base_note)
+  ok(all(c("-9", "-8", "-1") %in% h$excluded$table$Value), "codes listed as excluded")
+  f <- .bw_var_details(d, "age", view = "freq")$freq$table
+  ok(f$Percent[f$Value == "-1"] == "" && f$Percent[f$Value == "30"] == "25.0", "Percent base")
+  ok(.bw_var_details(d, "age", missing = "codes")$n_miss == 4, "NA + codes")
+  ok(length(.bw_var_details(d, "z", view = "hist")$hist) == 7, "z-scores keep negatives")
+  old <- options(browse.missing_codes = c(-1, -8)); on.exit(options(old))
+  ok(length(.bw_var_details(d, "age", view = "hist")$hist) == 7, "option narrows the set")
+})

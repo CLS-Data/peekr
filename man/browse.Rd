@@ -67,8 +67,13 @@ Defaults can be set with \code{\link[=options]{options()}}, e.g. in \verb{~/.Rpr
 \item \code{browse.theme}: see \code{theme}. Without it, the last choice made with the
 in-app theme switch is used (saved with the remembered folder).
 \item \code{browse.percent_base} (\code{"auto"}): values behind Percent, the histogram
-and the statistics: \code{"auto"} (all but labelled negative codes), \code{"min"}
-(values at or above \code{browse.percent_min}) or \code{"all"}.
+and the statistics: \code{"auto"} (all but negative missing-type codes),
+\code{"min"} (values at or above \code{browse.percent_min}) or \code{"all"}.
+\item \code{browse.missing_codes} (\code{-9:-1}): unlabelled negative values treated as
+missing-type codes by \code{"auto"} and by Missing "NA + codes". Labelled
+negative values always are. Unlabelled ones only when all of a
+variable's negative values are in this set, so variables with genuine
+negative values (e.g. z-scores) keep them.
 \item \code{browse.percent_min} (\code{0}), \code{browse.details_view} (\code{"auto"}, \code{"freq"}
 or \code{"hist"}), \code{browse.missing} (\code{"na"} or \code{"codes"}).
 \item \code{browse.remember_dir} (\code{TRUE}): remember the folder of the last file

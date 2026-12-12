@@ -132,10 +132,22 @@ if (getRversion() < "4.4.0") `%||%` <- function(a, b) if (is.null(a)) b else a
   out
 }
 
+# Negative missing-type codes (-1 Not applicable, -8 Don't know, -9 Refused...)
+# among the values `v`: labelled negative values, plus unlabelled ones from
+# getOption("browse.missing_codes", -9:-1) -- the latter only when every
+# negative value of the variable is one of them, so variables with genuine
+# negative values (z-scores, differences with other negatives) are left alone.
+.bw_miss_codes <- function(v, codes) {
+  lab <- codes[!is.na(codes) & codes < 0]
+  neg <- unique(v[!is.na(v) & v < 0])
+  set <- getOption("browse.missing_codes", -9:-1)
+  if (length(neg) && all(neg %in% c(set, lab))) union(lab, neg) else lab
+}
+
 # Which non-missing values form the base for Percent, the histogram and the
 # summary statistics:
-#   "auto": all except negative values that have a value label -- the
-#           missing-type codes in cohort data (-1 Not applicable, -9 Refused...).
+#   "auto": all except negative missing-type codes (.bw_miss_codes(): the
+#           value labels' negative codes, or unlabelled -1 to -9).
 #           Genuine negative values (e.g. z-scores) are kept.
 #   "min":  values >= min (min left blank: all values)
 #   "all":  all non-missing values
@@ -153,7 +165,7 @@ if (getRversion() < "4.4.0") `%||%` <- function(a, b) if (is.null(a)) b else a
     all = "all non-missing values",
     min = if (is.null(min) || is.na(min)) "all non-missing values"
           else paste0("values \u2265 ", .bw_fmt_num(min)),
-    "non-missing values except labelled negative codes")
+    "non-missing values except negative codes")
 }
 
 # Frequency table for a numeric (or labelled numeric) variable. Every value
@@ -176,7 +188,7 @@ if (getRversion() < "4.4.0") `%||%` <- function(a, b) if (is.null(a)) b else a
   value <- ifelse(is.na(lab), vtxt, paste0("[", vtxt, "] ", lab))
   is_una <- vals %in% user_na
   value[is_una] <- paste(value[is_una], "(missing)")
-  inb <- .bw_in_base(vals, codes, base, min) & !is_una
+  inb <- .bw_in_base(vals, .bw_miss_codes(vals, codes), base, min) & !is_una
   if (any(miss)) {                                      # missing, split by tag
     tg <- if (is.double(v)) haven::na_tag(x[miss]) else rep(NA_character_, sum(miss))
     key <- ifelse(is.na(tg), "", tg)
@@ -321,9 +333,9 @@ if (getRversion() < "4.4.0") `%||%` <- function(a, b) if (is.null(a)) b else a
     out$numeric <- TRUE
     v <- as.vector(unclass(x))
     lv <- if (length(vl)) as.vector(unclass(vl)) else numeric()
-    codes <- lv[!is.na(lv)]
+    codes <- .bw_miss_codes(v, lv[!is.na(lv)])
     is_na <- is.na(x)
-    # "Missing": NA only (default), or NA plus labelled negative codes
+    # "Missing": NA only (default), or NA plus negative codes
     # (-1 Not applicable, -8 Don't know, ...: the same codes the default
     # Percent base leaves out).
     is_code <- !is_na & v < 0 & v %in% codes
@@ -1064,7 +1076,7 @@ Shiny.addCustomMessageHandler('bw_closed', function(m) {
                   choices = c(Auto = "auto", Freq = "freq", Hist = "hist"),
                   selected = getOption("browse.details_view", "auto"))),
               shiny::span(class = "bw-ctl-grp bw-num-only",   # label + toggle wrap together
-                title = "Count labelled negative codes (e.g. -1 Not applicable, -9 Refused) as missing",
+                title = "Count negative codes (e.g. -1 Not applicable, -9 Refused) as missing",
                 shiny::span(class = "bw-ctl-lab", "Missing"),
                 shiny::div(class = "bw-seg",
                   shiny::radioButtons("miss_mode", NULL, inline = TRUE,
@@ -1906,8 +1918,13 @@ browse_data <- function() invisible(.bw_state$df)
 #' * `browse.theme`: see `theme`. Without it, the last choice made with the
 #'   in-app theme switch is used (saved with the remembered folder).
 #' * `browse.percent_base` (`"auto"`): values behind Percent, the histogram
-#'   and the statistics: `"auto"` (all but labelled negative codes), `"min"`
-#'   (values at or above `browse.percent_min`) or `"all"`.
+#'   and the statistics: `"auto"` (all but negative missing-type codes),
+#'   `"min"` (values at or above `browse.percent_min`) or `"all"`.
+#' * `browse.missing_codes` (`-9:-1`): unlabelled negative values treated as
+#'   missing-type codes by `"auto"` and by Missing "NA + codes". Labelled
+#'   negative values always are. Unlabelled ones only when all of a
+#'   variable's negative values are in this set, so variables with genuine
+#'   negative values (e.g. z-scores) keep them.
 #' * `browse.percent_min` (`0`), `browse.details_view` (`"auto"`, `"freq"`
 #'   or `"hist"`), `browse.missing` (`"na"` or `"codes"`).
 #' * `browse.remember_dir` (`TRUE`): remember the folder of the last file
