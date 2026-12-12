@@ -1,5 +1,8 @@
 # peekr (development version)
 
+* The Value labels section in Details lists labels in value order (e.g.
+  -9, -8, 1, 2), not in the order they were stored.
+
 * Experimental natural-language variable search: switch the search to
   Natural language, describe what you are looking for and press Enter.
   Variables are ranked by similarity using embeddings from OpenRouter (your

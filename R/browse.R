@@ -350,6 +350,9 @@ if (getRversion() < "4.4.0") `%||%` <- function(a, b) if (is.null(a)) b else a
   x <- df[[var]]
   n <- length(x); n_miss <- sum(is.na(x))   # NA, tagged NA, user-defined missing
   vl <- if (haven::is.labelled(x)) labelled::val_labels(x) else NULL
+  # value labels in value order (stored order is often positives first,
+  # then the negative missing codes); tagged NAs last
+  if (length(vl)) vl <- vl[order(unclass(vl), na.last = TRUE)]
   out <- list(
     name = var, label = .bw_var_label(x),
     class = paste(class(x), collapse = ", "), type = typeof(x),

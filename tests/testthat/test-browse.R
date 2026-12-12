@@ -610,3 +610,11 @@ test_that("natural-language search: model prompts, OpenRouter list, failed check
   })
   .bw_state$nl_cfg <- NULL
 })
+
+test_that("value labels are listed in value order, tagged NAs last", {
+  x <- labelled(c(1, 2, -9, -8), c(Yes = 1, No = 2, Refused = -9, "Not asked" = tagged_na("a"),
+                                   "Don't know" = -8))
+  d <- .bw_var_details(data.frame(x = x), "x")
+  ok(identical(d$val_labels$Label, c("Refused", "Don't know", "Yes", "No", "Not asked")),
+     "value labels sorted by value")
+})
