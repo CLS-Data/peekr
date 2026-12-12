@@ -155,7 +155,7 @@ test_that("percent base, views, defaults (CLS-style codes)", {
     session$setInputs(det_view = "hist")
     ok(details()$view == "hist", "server: view input")
     session$setInputs(vars_rows_selected = 4)          # grp (factor)
-    ok(details()$view == "freq", "server: factor ignores hist")
+    ok(details()$view == "hist" && !is.null(details()$bars), "server: factor as histogram")
   })
   options(browse.percent_base = "min", browse.percent_min = 1, browse.details_view = "hist")
   ui <- as.character(.bw_ui())
@@ -358,4 +358,34 @@ test_that("histogram bins and hover", {
     ok(is.null(output$hist_tip$html) || !grepl("bw-tip", as.character(output$hist_tip$html)), "no tooltip above the bar")
   })
   ok(grepl("bw-ico", as.character(.bw_ui())) && !grepl("fa-sun", as.character(.bw_ui())), "light theme uses the sun icon")
+})
+
+test_that("factors and characters: levels and histograms", {
+  f <- data.frame(g = factor(c("a", "a", "c", NA), levels = c("a", "b", "c")),
+                  s = c("x", "y", "y", NA), stringsAsFactors = FALSE)
+  m <- data.frame(many = as.character(1:60), stringsAsFactors = FALSE)
+  d <- .bw_var_details(f, "g")
+  ok(identical(d$levels$Level, c("a", "b", "c")) && identical(d$levels$Code, 1:3), "factor levels listed")
+  ok(d$view == "freq" && "[2] b" %in% d$freq$table$Value, "auto: frequencies, empty level included")
+  d <- .bw_var_details(f, "g", view = "hist")
+  ok(d$view == "hist" && identical(d$bars$n, c(2L, 0L, 1L)) && identical(d$bars$text, c("[1] a", "[2] b", "[3] c")) &&
+     isTRUE(all.equal(d$bars$pct, c(200, 0, 100) / 3)), "factor histogram: a bar per level, empty ones too")
+  ok(is.null(d$freq) && d$excluded$table$Value == "." && grepl("1 missing", d$base_note), "missing listed under the histogram")
+  d <- .bw_var_details(f, "s", view = "hist")
+  ok(is.null(d$levels) && identical(d$bars$text, c("y", "x")) && identical(d$bars$n, 2:1), "character histogram, most common first")
+  d <- .bw_var_details(m, "many", view = "hist")
+  ok(d$view == "freq" && grepl("too many for a histogram", d$freq$note), "too many values: frequencies instead")
+  ok(.bw_var_details(m, "many", view = "hist", max_bars = 60)$view == "hist", "max_bars")
+  d <- .bw_var_details(data.frame(g = factor(c(NA, NA), levels = "a")), "g", view = "hist")
+  ok(d$view == "hist" && d$bars$n == 0, "all missing: an empty bar")
+  testServer(.bw_server(f, NULL, "f"), {
+    session$flushReact()
+    session$setInputs(vars_rows_selected = 1, det_view = "hist")
+    html <- as.character(output$details$html)
+    ok(grepl(">Levels<", html) && regexpr(">Levels<", html) < regexpr(">Histogram<", html) &&
+       grepl("Not in histogram", html), "server: levels section above the histogram")
+    session$setInputs(hist_hover = list(x = 2, y = 0, coords_css = list(x = 50, y = 80)))
+    ok(grepl("[2] b", as.character(output$hist_tip$html), fixed = TRUE) &&
+       grepl("N = 0", as.character(output$hist_tip$html)), "hover on an empty level")
+  })
 })

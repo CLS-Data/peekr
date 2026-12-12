@@ -117,6 +117,10 @@ it has three settings:
   haven treats as missing (`NA`, tagged `NA`, and SPSS-style user-defined
   missing values) are always counted.
 
+For factors, character and logical variables, **Auto / Freq / Hist** is the
+only setting. *Hist* draws one bar per level or value (unless there are more
+than 50), and factors list their levels first, so empty levels stand out.
+
 ## Themes
 
 The switch at the top right chooses a light (sun) or dark (moon) theme, or

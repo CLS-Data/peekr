@@ -224,7 +224,7 @@ if (getRversion() < "4.4.0") `%||%` <- function(a, b) if (is.null(a)) b else a
     note <- sprintf("Showing %d of %s values.", max_rows, .bw_count(nrow(d)))
     keep <- seq_len(max_rows); d <- d[keep, ]; miss <- miss[keep]
   }
-  list(table = d, excluded = miss, note = note, n_base = sum(!is.na(x)))
+  list(table = d, excluded = miss, note = note, n_base = sum(!is.na(x)), count = cnt)
 }
 
 # Summary stats (like Stata's summarize, detail).
@@ -297,9 +297,11 @@ if (getRversion() < "4.4.0") `%||%` <- function(a, b) if (is.null(a)) b else a
 # Everything shown in the details panel for one variable; a list consumed by
 # the UI renderer. `base`/`min` choose the values behind Percent, the
 # histogram and the statistics (see .bw_in_base). `view`: "freq", "hist" or
-# "auto" (histogram when the base has more than 30 distinct values).
+# "auto" (numeric: histogram when the base has more than 30 distinct values;
+# other types: frequencies). Other types get a bar per value with "hist",
+# unless they have more than `max_bars` distinct values.
 .bw_var_details <- function(df, var, base = "auto", min = 0, view = "auto",
-                            missing = "na") {
+                            missing = "na", max_bars = 50) {
   x <- df[[var]]
   n <- length(x); n_miss <- sum(is.na(x))   # NA, tagged NA, user-defined missing
   vl <- if (haven::is.labelled(x)) labelled::val_labels(x) else NULL
@@ -359,7 +361,36 @@ if (getRversion() < "4.4.0") `%||%` <- function(a, b) if (is.null(a)) b else a
       }
     }
   } else {
-    out$freq <- .bw_freq_cat(if (is.list(x)) vapply(x, function(e) paste(format(e), collapse = ", "), "") else x)
+    # Factors, character, logical (and list columns, as text). A factor's
+    # levels are listed first, so empty levels are easy to spot. "hist" is a
+    # bar per level/value in frequency-table order (levels with no
+    # observations included), if there are at most `max_bars` of them.
+    if (is.factor(x))
+      out$levels <- data.frame(Code = seq_along(levels(x)), Level = levels(x),
+                               stringsAsFactors = FALSE)
+    xc <- if (is.list(x)) vapply(x, function(e) paste(format(e), collapse = ", "), "") else x
+    fr <- .bw_freq_cat(xc, max_rows = Inf)
+    keep <- !fr$excluded; k <- sum(keep); n_ok <- sum(fr$count[keep])
+    if (identical(view, "hist") && k > max_bars)
+      out$view_note <- sprintf("%s distinct values: too many for a histogram, showing frequencies.",
+                               .bw_count(k))
+    if (identical(view, "hist") && k >= 1 && k <= max_bars) {
+      out$view <- "hist"
+      cnt <- fr$count[keep]
+      out$bars <- list(lo = seq_len(k) - 0.5, hi = seq_len(k) + 0.5, n = cnt,
+        pct = if (n_ok) 100 * cnt / n_ok else 0 * cnt, text = fr$table$Value[keep],
+        single = TRUE, is_int = TRUE, n_total = n_ok,
+        # axis: level/value text if it fits, else the factor code / position
+        at_lab = if (is.factor(x)) levels(x) else fr$table$Value[keep],
+        at_code = as.character(seq_len(k)))
+      out$base_note <- sprintf("Base: non-missing values (n = %s). %s missing.",
+                               .bw_count(n_ok), .bw_count(n_miss))
+      if (any(!keep)) out$excluded <- list(table = fr$table[!keep, , drop = FALSE])
+    } else {
+      out$freq <- .bw_freq_cat(xc)
+      if (!is.null(out$view_note))
+        out$freq$note <- paste(c(out$view_note, out$freq$note), collapse = " ")
+    }
   }
   out
 }
@@ -628,6 +659,9 @@ table.dataTable.no-footer { border-bottom: none !important; }
 .bw-sub-lab { display: inline-block; min-width: 150px; }
 .bw-kv td:first-child { white-space: nowrap; }
 .bw-ctl-grp { display: inline-flex; align-items: center; gap: 6px; }
+.bw-num-only { display: contents; }
+.bw-ctl-grp.bw-num-only { display: inline-flex; }
+.bw-det-ctrls.bw-cat .bw-num-only { display: none; }
 .bw-desc { margin-top: 2px; }
 .bw-desc th, .bw-desc td { text-align: right; padding-left: 4px; padding-right: 4px; }
 .bw-note { color: var(--muted); margin: 6px 0 0 0; }
@@ -705,7 +739,8 @@ function bwMinState() {
   $('#pct_min').prop('disabled', !on); $('.bw-min-lab').toggleClass('bw-off', !on);
 }
 Shiny.addCustomMessageHandler('bw_det_ctrls', function(m) {
-  $('#bw-det-ctrls').css('display', m.show ? 'flex' : 'none'); bwMinState();
+  $('#bw-det-ctrls').css('display', m.show ? 'flex' : 'none').toggleClass('bw-cat', !m.num);
+  bwMinState();
 });
 $(document).on('change', '#pct_base', bwMinState);
 
@@ -964,9 +999,11 @@ Shiny.addCustomMessageHandler('bw_closed', function(m) {
           shiny::div(class = "bw-gutter-h", title = "Drag to resize; double-click to reset"),
           shiny::div(class = "bw-pane bw-pane-details",
             shiny::div(class = "bw-pane-head", shiny::span(class = "bw-pane-title", "Details")),
-            # Shown for numeric variables only (the server toggles it).
+            # Shown once a variable is selected; the Percent and Missing
+            # controls only for numeric variables (the server toggles them).
             # Defaults: options(browse.percent_base, browse.percent_min, browse.details_view)
             shiny::div(id = "bw-det-ctrls", class = "bw-det-ctrls", style = "display:none;",
+              shiny::span(class = "bw-num-only",
               shiny::span(class = "bw-ctl-lab", "Percent of"),
               shiny::selectInput("pct_base", NULL, selectize = FALSE, width = "auto",
                 choices = c("Excl. negative codes" = "auto", "Values \u2265 min" = "min",
@@ -974,12 +1011,12 @@ Shiny.addCustomMessageHandler('bw_closed', function(m) {
                 selected = getOption("browse.percent_base", "auto")),
               shiny::span(class = "bw-ctl-lab bw-min-lab", "min"),
               shiny::numericInput("pct_min", NULL, value = getOption("browse.percent_min", 0),
-                                  width = "64px"),
+                                  width = "64px")),
               shiny::div(class = "bw-seg",
                 shiny::radioButtons("det_view", NULL, inline = TRUE,
                   choices = c(Auto = "auto", Freq = "freq", Hist = "hist"),
                   selected = getOption("browse.details_view", "auto"))),
-              shiny::span(class = "bw-ctl-grp",          # label + toggle wrap together
+              shiny::span(class = "bw-ctl-grp bw-num-only",   # label + toggle wrap together
                 title = "Count labelled negative codes (e.g. -1 Not applicable, -9 Refused) as missing",
                 shiny::span(class = "bw-ctl-lab", "Missing"),
                 shiny::div(class = "bw-seg",
@@ -1279,12 +1316,13 @@ Shiny.addCustomMessageHandler('bw_closed', function(m) {
                       min = input$pct_min %||% 0, view = input$det_view %||% "auto",
                       missing = input$miss_mode %||% "na")
     })
-    # Show the Percent/View controls only for numeric variables.
+    # Show the details controls once a variable is selected; Percent of and
+    # Missing only for numeric variables.
     shiny::observe({
       v <- selected_var()
-      num <- !is.null(v) && !is.null(rv$df) && v %in% names(rv$df) &&
-        is.numeric(rv$df[[v]]) && !is.factor(rv$df[[v]])
-      session$sendCustomMessage("bw_det_ctrls", list(show = num))
+      show <- !is.null(v) && !is.null(rv$df) && v %in% names(rv$df)
+      num <- show && is.numeric(rv$df[[v]]) && !is.factor(rv$df[[v]])
+      session$sendCustomMessage("bw_det_ctrls", list(show = show, num = num))
     })
     output$details <- shiny::renderUI({
       if (is.null(rv$df) || is.null(selected_var()))
@@ -1306,12 +1344,14 @@ Shiny.addCustomMessageHandler('bw_closed', function(m) {
           htmltools::tags$tr(class = "bw-sub", htmltools::tags$td(colspan = 2,
             htmltools::tags$span(class = "bw-sub-lab", md$Value[i]),
             sprintf("%s (%s%%)", md$Freq[i], md[["% all"]][i])))))
-      hist_view <- !is.null(d$hist)
+      hist_view <- !is.null(d$hist) || !is.null(d$bars)
       shiny::tagList(
         if (hidden) shiny::p(class = "bw-note", "Not in the variable list: hidden by the current search."),
         htmltools::tags$table(class = "bw-tbl bw-kv", kv_rows),
         if (!is.null(d$val_labels)) shiny::tagList(shiny::h4("Value labels"),
                                                    .bw_html_table(d$val_labels)),
+        if (!is.null(d$levels)) shiny::tagList(shiny::h4("Levels"),
+                                               .bw_html_table(d$levels)),
         if (!is.null(d$base_note) && !hist_view) shiny::p(class = "bw-note", d$base_note),
         if (hist_view) shiny::tagList(shiny::h4("Histogram"),
           shiny::div(class = "bw-hist-wrap",
@@ -1319,7 +1359,7 @@ Shiny.addCustomMessageHandler('bw_closed', function(m) {
               hover = shiny::hoverOpts("hist_hover", delay = 50, delayType = "throttle",
                                        nullOutside = TRUE)),
             shiny::uiOutput("hist_tip")),
-          .bw_desc_tables(d$stats),            # descriptives directly under the plot
+          if (!is.null(d$stats)) .bw_desc_tables(d$stats),   # descriptives under the plot
           shiny::p(class = "bw-note", d$base_note)),
         if (!is.null(d$excluded)) shiny::tagList(shiny::h4("Not in histogram"),
           .bw_html_table(d$excluded$table[, c("Value", "Freq", "% all")],
@@ -1331,7 +1371,9 @@ Shiny.addCustomMessageHandler('bw_closed', function(m) {
       )
     })
     hist_bins <- shiny::reactive({
-      d <- details(); shiny::req(length(d$hist) > 1)
+      d <- details()
+      if (!is.null(d$bars)) return(d$bars)       # factor / character: precomputed
+      shiny::req(length(d$hist) > 1)
       .bw_hist_bins(d$hist, d$hist_labels)
     })
     output$hist <- shiny::renderPlot({
@@ -1342,18 +1384,26 @@ Shiny.addCustomMessageHandler('bw_closed', function(m) {
       op <- graphics::par(mar = c(2, 3, 0.5, 0.5), cex = 0.7, col.axis = pal[["axis"]],
                           fg = pal[["axis"]], las = 1, mgp = c(3, 0.5, 0))
       on.exit(graphics::par(op))
-      ymax <- max(b$n)
+      ymax <- max(b$n, 1)
       graphics::plot.new()
       graphics::plot.window(xlim = c(min(b$lo), max(b$hi)), ylim = c(0, ymax * 1.04),
                             xaxs = "i", yaxs = "i")
       gap <- if (b$single) 0.12 else 0         # one bar per value: small gaps
       graphics::rect(b$lo + gap, 0, b$hi - gap, b$n, col = pal[["bar"]],
                      border = if (b$single) NA else pal[["bg"]], lwd = 0.5)
-      at <- if (b$single && length(b$lo) <= 15) b$lo + 0.5
-            else { a <- pretty(c(min(b$lo), max(b$hi)), 6)
-                   if (b$is_int) a <- a[a == round(a)]
-                   a[a >= min(b$lo) & a <= max(b$hi)] }
-      graphics::axis(1, at = at, labels = .bw_short_num(at), lwd = 0, lwd.ticks = 1, tcl = -0.25)
+      if (!is.null(b$at_lab)) {                # one bar per level / value
+        at <- seq_along(b$n)
+        lab <- substr(b$at_lab, 1, 15)
+        # the text if every label fits under its bar, else codes / positions
+        if (max(graphics::strwidth(lab)) > 0.92) lab <- b$at_code
+        graphics::axis(1, at = at, labels = lab, lwd = 0, lwd.ticks = 1, tcl = -0.25)
+      } else {
+        at <- if (b$single && length(b$lo) <= 15) b$lo + 0.5
+              else { a <- pretty(c(min(b$lo), max(b$hi)), 6)
+                     if (b$is_int) a <- a[a == round(a)]
+                     a[a >= min(b$lo) & a <= max(b$hi)] }
+        graphics::axis(1, at = at, labels = .bw_short_num(at), lwd = 0, lwd.ticks = 1, tcl = -0.25)
+      }
       yat <- pretty(c(0, ymax), 4); yat <- yat[yat <= ymax * 1.04 & yat == round(yat)]
       graphics::axis(2, at = yat, labels = .bw_short_num(yat), lwd = 0, lwd.ticks = 1, tcl = -0.25)
       graphics::abline(h = 0, col = pal[["axis"]], lwd = 0.5)

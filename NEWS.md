@@ -7,6 +7,10 @@
 * Hovering over a histogram bar shows its value (with value label) or range,
   its N and its percent.
 * The Light theme button shows a sun (it looked like a settings cog).
+* Factors, character and logical variables can be shown as a histogram
+  (Hist): one bar per level or value, unless there are more than 50.
+* Factors get a Levels section above the frequencies or histogram, so empty
+  levels are easy to spot.
 
 # peekr 0.1.0
 
