@@ -238,6 +238,62 @@ if (getRversion() < "4.4.0") `%||%` <- function(a, b) if (is.null(a)) b else a
     stringsAsFactors = FALSE)
 }
 
+# Histogram bins for the values `v` behind the histogram.
+#   Whole numbers spanning at most `max_single` values: one bar per value,
+#   centred on it (so 1-5 scales, ages, counts read as discrete values).
+#   Wider whole-number ranges: bars of a whole number of values (2, 5, 10,
+#   20, 50 ...; at least ~20 bars), so every bar spans the same number of values.
+#   Other data: "pretty" breaks; bars are [a, b), the last [a, b].
+# The number of bars comes from the Freedman-Diaconis rule, kept within
+# 10-40. `labels`: named value labels, shown for one-value bars.
+# Returns lo/hi/n/pct/text per bar (text: what the hover tooltip shows).
+.bw_hist_bins <- function(v, labels = NULL, max_single = 100) {
+  v <- v[is.finite(v)]; n <- length(v)
+  if (!n) return(NULL)
+  rng <- range(v); span <- rng[2] - rng[1]
+  is_int <- all(v == round(v))
+  h <- 2 * stats::IQR(v) / n^(1/3)
+  nb <- if (span > 0 && h > 0) ceiling(span / h) else ceiling(log2(n) + 1)
+  nb <- min(max(nb, 10), 40)
+  if (is_int) {
+    if (span + 1 <= max_single) w <- 1
+    else {
+      nbi <- max(nb, 20); k <- 10^floor(log10((span + 1) / nbi))
+      m <- c(1, 2, 5, 10) * k                  # the nice width closest to nbi bars
+      w <- max(1, m[which.min(abs((span + 1) / m - nbi))])
+    }
+    lo0 <- floor(rng[1] / w) * w
+    breaks <- seq(lo0, by = w, length.out = floor((rng[2] - lo0) / w) + 2) - 0.5
+  } else if (span == 0) {
+    breaks <- rng[1] + c(-0.5, 0.5)
+  } else {
+    breaks <- pretty(rng, nb)
+  }
+  k <- length(breaks) - 1
+  cnt <- tabulate(findInterval(v, breaks, rightmost.closed = TRUE), nbins = k)
+  lo <- breaks[-(k + 1)]; hi <- breaks[-1]
+  single <- is_int && w == 1
+  text <- if (single) {
+    val <- lo + 0.5; txt <- .bw_fmt_num(val)
+    lab <- if (length(labels)) names(labels)[match(val, unclass(labels))] else NA
+    ifelse(is.na(lab), txt, paste0("[", txt, "] ", lab))
+  } else if (is_int) {
+    paste0(.bw_fmt_num(lo + 0.5), "\u2013", .bw_fmt_num(hi - 0.5))
+  } else {
+    paste0("[", .bw_fmt_num(lo), ", ", .bw_fmt_num(hi), c(rep(")", k - 1), "]"))
+  }
+  list(lo = lo, hi = hi, n = cnt, pct = 100 * cnt / n, text = text,
+       single = single, is_int = is_int, n_total = n)
+}
+
+# Short axis labels: 1,500 / 25k / 1.2M.
+.bw_short_num <- function(x) {
+  a <- abs(x)
+  ifelse(a >= 1e6, paste0(signif(x / 1e6, 3), "M"),
+         ifelse(a >= 1e4, paste0(signif(x / 1e3, 3), "k"),
+                format(x, big.mark = ",", scientific = FALSE, trim = TRUE)))
+}
+
 # Everything shown in the details panel for one variable; a list consumed by
 # the UI renderer. `base`/`min` choose the values behind Percent, the
 # histogram and the statistics (see .bw_in_base). `view`: "freq", "hist" or
@@ -255,6 +311,7 @@ if (getRversion() < "4.4.0") `%||%` <- function(a, b) if (is.null(a)) b else a
       data.frame(Value = format(unname(vl)), Label = names(vl),
                  stringsAsFactors = FALSE) else NULL,
     numeric = FALSE, view = "freq", freq = NULL, stats = NULL, hist = NULL,
+    hist_labels = if (length(vl)) vl[!is.na(unclass(vl))] else NULL,
     excluded = NULL, base_note = NULL, missing = "na", n_code = 0L,
     miss_detail = NULL)
 
@@ -591,6 +648,12 @@ table.dataTable.no-footer { border-bottom: none !important; }
 .bw-seg .radio-inline + .radio-inline span { border-left: 1px solid var(--btn-border); }
 .bw-seg .radio-inline input:checked + span { background: var(--sel); color: var(--sel-text); }
 .bw-theme-seg { margin-right: 8px; }
+.bw-ico { vertical-align: -0.125em; }
+.bw-hist-wrap { position: relative; }
+.bw-tip { position: absolute; z-index: 10; pointer-events: none; white-space: nowrap;
+  background: var(--chrome); color: var(--text); border: 1px solid var(--border);
+  border-radius: 3px; padding: 3px 7px; box-shadow: 0 1px 4px rgba(0,0,0,.15); }
+.bw-tip-val { font-weight: 600; }
 .bw-theme-seg .radio-inline span { padding: 2px 7px; }
 .bw-theme-seg .form-group, .bw-theme-seg .shiny-input-container { margin: 0; width: auto !important; }
 "
@@ -819,6 +882,14 @@ Shiny.addCustomMessageHandler('bw_closed', function(m) {
 });
 "
 
+# Sun for the Light theme button: Font Awesome's "sun" has triangular rays
+# and reads as a settings cog at this size.
+.bw_sun_icon <- function() htmltools::HTML(paste0(
+  '<svg class="bw-ico" viewBox="0 0 16 16" width="1em" height="1em" aria-hidden="true">',
+  '<circle cx="8" cy="8" r="3.1" fill="currentColor"/>',
+  '<path d="M8 .9v2M8 13.1v2M.9 8h2M13.1 8h2M3 3l1.4 1.4M11.6 11.6L13 13M3 13l1.4-1.4M11.6 4.4L13 3" ',
+  'stroke="currentColor" stroke-width="1.5" stroke-linecap="round" fill="none"/></svg>'))
+
 .bw_ui <- function(theme = "light", mode = theme) {
   miniUI::miniPage(
     shiny::tags$head(
@@ -844,7 +915,7 @@ Shiny.addCustomMessageHandler('bw_closed', function(m) {
         shiny::div(class = "bw-seg bw-theme-seg",
           shiny::radioButtons("theme_mode", NULL, inline = TRUE,
             choiceNames = list(
-              shiny::span(title = "Light theme", shiny::icon("sun")),
+              shiny::span(title = "Light theme", .bw_sun_icon()),
               shiny::span(title = "Dark theme", shiny::icon("moon")),
               shiny::span(title = "Auto: follow the RStudio or Positron theme",
                           shiny::icon("circle-half-stroke"))),
@@ -1243,7 +1314,11 @@ Shiny.addCustomMessageHandler('bw_closed', function(m) {
                                                    .bw_html_table(d$val_labels)),
         if (!is.null(d$base_note) && !hist_view) shiny::p(class = "bw-note", d$base_note),
         if (hist_view) shiny::tagList(shiny::h4("Histogram"),
-          shiny::plotOutput("hist", height = "160px"),
+          shiny::div(class = "bw-hist-wrap",
+            shiny::plotOutput("hist", height = "160px",
+              hover = shiny::hoverOpts("hist_hover", delay = 50, delayType = "throttle",
+                                       nullOutside = TRUE)),
+            shiny::uiOutput("hist_tip")),
           .bw_desc_tables(d$stats),            # descriptives directly under the plot
           shiny::p(class = "bw-note", d$base_note)),
         if (!is.null(d$excluded)) shiny::tagList(shiny::h4("Not in histogram"),
@@ -1255,16 +1330,51 @@ Shiny.addCustomMessageHandler('bw_closed', function(m) {
                          row_class = ifelse(d$freq$excluded, "bw-excl", "")))
       )
     })
-    output$hist <- shiny::renderPlot({
+    hist_bins <- shiny::reactive({
       d <- details(); shiny::req(length(d$hist) > 1)
-      pal <- if (identical(cur_theme(), "dark")) c(bar = "#4f7eab", axis = "#8e979f")
-             else c(bar = "#9fbbdb", axis = "#6c737a")
-      op <- graphics::par(mar = c(2, 2.5, 0.5, 0.5), cex = 0.7, col.axis = pal[["axis"]],
-                          fg = pal[["axis"]], las = 1)
+      .bw_hist_bins(d$hist, d$hist_labels)
+    })
+    output$hist <- shiny::renderPlot({
+      b <- hist_bins()
+      dark <- identical(cur_theme(), "dark")
+      pal <- if (dark) c(bar = "#4f7eab", axis = "#8e979f", bg = "#1e2226")
+             else c(bar = "#9fbbdb", axis = "#6c737a", bg = "#ffffff")
+      op <- graphics::par(mar = c(2, 3, 0.5, 0.5), cex = 0.7, col.axis = pal[["axis"]],
+                          fg = pal[["axis"]], las = 1, mgp = c(3, 0.5, 0))
       on.exit(graphics::par(op))
-      graphics::hist(d$hist, breaks = 30, main = NULL, xlab = NULL, ylab = NULL,
-                     col = pal[["bar"]], border = NA)
+      ymax <- max(b$n)
+      graphics::plot.new()
+      graphics::plot.window(xlim = c(min(b$lo), max(b$hi)), ylim = c(0, ymax * 1.04),
+                            xaxs = "i", yaxs = "i")
+      gap <- if (b$single) 0.12 else 0         # one bar per value: small gaps
+      graphics::rect(b$lo + gap, 0, b$hi - gap, b$n, col = pal[["bar"]],
+                     border = if (b$single) NA else pal[["bg"]], lwd = 0.5)
+      at <- if (b$single && length(b$lo) <= 15) b$lo + 0.5
+            else { a <- pretty(c(min(b$lo), max(b$hi)), 6)
+                   if (b$is_int) a <- a[a == round(a)]
+                   a[a >= min(b$lo) & a <= max(b$hi)] }
+      graphics::axis(1, at = at, labels = .bw_short_num(at), lwd = 0, lwd.ticks = 1, tcl = -0.25)
+      yat <- pretty(c(0, ymax), 4); yat <- yat[yat <= ymax * 1.04 & yat == round(yat)]
+      graphics::axis(2, at = yat, labels = .bw_short_num(yat), lwd = 0, lwd.ticks = 1, tcl = -0.25)
+      graphics::abline(h = 0, col = pal[["axis"]], lwd = 0.5)
     }, bg = "transparent")
+    # Hover: the bar under the pointer, with its value(s), N and percent.
+    output$hist_tip <- shiny::renderUI({
+      h <- input$hist_hover; b <- hist_bins()
+      if (is.null(h) || is.null(b) || is.null(h$x) || is.null(h$y)) return(NULL)
+      i <- findInterval(h$x, c(b$lo, max(b$hi)), rightmost.closed = TRUE)
+      if (i < 1 || i > length(b$n)) return(NULL)
+      # over the bar (short bars get a little extra height to aim at)
+      if (h$y < 0 || h$y > max(b$n[i], 0.05 * max(b$n))) return(NULL)
+      cx <- h$coords_css$x %||% 0; cy <- h$coords_css$y %||% 0
+      w <- tryCatch(h$range$right / h$img_css_ratio$x, error = function(e) NULL)
+      flip <- length(w) == 1 && is.finite(w) && cx > w / 2   # keep it inside the plot
+      shiny::div(class = "bw-tip",
+        style = sprintf("left:%.0fpx; top:%.0fpx; transform:translate(%s, -100%%);",
+                        cx + if (flip) -10 else 10, cy - 4, if (flip) "-100%" else "0"),
+        shiny::div(class = "bw-tip-val", b$text[i]),
+        shiny::div(sprintf("N = %s \u00b7 %.1f%%", .bw_count(b$n[i]), b$pct[i])))
+    })
 
     # Remember the current data so browse_data() can return it (no copy made).
     shiny::observe(.bw_state$df <- rv$df)

@@ -1,3 +1,13 @@
+# peekr (development version)
+
+* The histogram has better default bins. Whole-number variables with up to
+  100 distinct values get one bar per value; wider whole-number ranges get
+  bars of an equal whole number of values; other variables get round break
+  points.
+* Hovering over a histogram bar shows its value (with value label) or range,
+  its N and its percent.
+* The Light theme button shows a sun (it looked like a settings cog).
+
 # peekr 0.1.0
 
 * First public release.

@@ -327,3 +327,35 @@ test_that("theme switch: live change, saved choice, overrides", {
   expect_match(ui$head, "classList.add\\('bw-dark'\\)")
   .bw_state$theme <- NULL; unlink(.bw_theme_file())
 })
+
+test_that("histogram bins and hover", {
+  b <- .bw_hist_bins(c(1, 1, 2, 5), labels = c(Male = 1, Female = 2))
+  ok(b$single && identical(b$n, c(2L, 1L, 0L, 0L, 1L)) &&
+     identical(b$text[1:3], c("[1] Male", "[2] Female", "3")), "whole numbers: one bar per value, labelled")
+  ok(all(b$hi - b$lo == 1) && b$lo[1] == 0.5, "one-value bars centred on the value")
+  b <- .bw_hist_bins(0:1000)
+  w <- b$hi - b$lo
+  ok(!b$single && all(w == w[1]) && w[1] %in% c(2, 5, 10, 20, 50) && b$text[1] == paste0("0–", w[1] - 1) &&
+     sum(b$n) == 1001, paste("wide integer range: equal whole-number bars:", b$text[1]))
+  b <- .bw_hist_bins(seq(-2, 2, length.out = 500))
+  ok(!b$is_int && sum(b$n) == 500 && grepl("^\\[.*\\)$", b$text[1]) && grepl("\\]$", tail(b$text, 1)) &&
+     length(b$n) >= 8 && length(b$n) <= 45, "continuous: pretty [a, b) bins")
+  ok(is.null(.bw_hist_bins(numeric())), "no values: no bins")
+  ok(.bw_hist_bins(c(3, 3))$n == 2, "a single value")
+  d <- .bw_var_details(cls, "sex", view = "hist")
+  ok(all(c("Male", "Female") %in% names(d$hist_labels)), "value labels passed to histogram")
+  testServer(.bw_server(cls, NULL, "cls"), {
+    session$flushReact()
+    session$setInputs(vars_rows_selected = 2, det_view = "hist")    # sex: values 1, 2
+    b <- hist_bins()
+    session$setInputs(hist_hover = list(x = 1, y = 1, coords_css = list(x = 50, y = 80)))
+    html <- as.character(output$hist_tip$html)
+    n1 <- sum(cls$sex == 1, na.rm = TRUE)
+    ok(grepl("[1] Male", html, fixed = TRUE) && grepl(paste0("N = ", n1), html) &&
+       grepl(sprintf("%.1f%%", 100 * n1 / sum(cls$sex %in% 1:2)), html, fixed = TRUE),
+       paste("hover tooltip:", html))
+    session$setInputs(hist_hover = list(x = 1, y = 1e6, coords_css = list(x = 50, y = 5)))
+    ok(is.null(output$hist_tip$html) || !grepl("bw-tip", as.character(output$hist_tip$html)), "no tooltip above the bar")
+  })
+  ok(grepl("bw-ico", as.character(.bw_ui())) && !grepl("fa-sun", as.character(.bw_ui())), "light theme uses the sun icon")
+})
