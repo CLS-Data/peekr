@@ -8,3 +8,7 @@ docs/
 inst/doc
 *.Rcheck/
 *.tar.gz
+
+# Local only: not shared on GitHub
+CLAUDE.md
+*.Rproj
