@@ -89,9 +89,13 @@ opened, across sessions, in a file under \code{\link[tools:userdir]{tools::R_use
 (\code{"openrouter"} or \code{"ollama"}), \code{browse.nl_model} (OpenRouter model,
 \code{"qwen/qwen3-embedding-8b"}), \code{browse.nl_ollama_model},
 \code{browse.ollama_host} (\code{"http://localhost:11434"}), \code{browse.nl_top} (\code{25}:
-how many top-ranked variables count as matches). Needs the curl and
-jsonlite packages; the OpenRouter key is read from \code{OPENROUTER_API_KEY}
-or typed in the app (kept for the R session only).
+how many top-ranked variables count as matches),
+\code{browse.nl_query_prefix} and \code{browse.nl_doc_prefix} (text put before the
+search and before each variable's metadata; by default the prompts
+known for the model, e.g. \code{"search_query: "} for nomic models, else
+none). Needs the curl and jsonlite packages; the OpenRouter key is read
+from \code{OPENROUTER_API_KEY} or typed in the app (kept for the R session
+only).
 }
 }
 

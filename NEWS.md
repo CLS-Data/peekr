@@ -7,6 +7,13 @@
   value labels, factor levels), never data values; the app reminds you to
   check this is allowed for your data. Needs the curl and jsonlite packages
   (now in Suggests).
+  The app lists OpenRouter's embedding models with their prices (cheapest
+  first), and the Ollama models installed (with a Refresh link). The model
+  is tried on a test phrase when you confirm, so a wrong model or key shows
+  up straight away. Models known to work best with a prompt (Qwen3, nomic,
+  e5, EmbeddingGemma, mxbai, BGE, Arctic) get it automatically; other
+  models work without one, and `options(browse.nl_query_prefix,
+  browse.nl_doc_prefix)` set your own.
   Requests run in the background, so the app stays usable while the
   variables are embedded (the first Ollama request can take a minute while
   the model loads); the variables are embedded as soon as it is set up.

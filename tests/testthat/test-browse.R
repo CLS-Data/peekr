@@ -465,10 +465,17 @@ test_that("natural-language search: OpenRouter key from the environment", {
   old <- Sys.getenv("OPENROUTER_API_KEY", NA)
   on.exit(if (is.na(old)) Sys.unsetenv("OPENROUTER_API_KEY") else Sys.setenv(OPENROUTER_API_KEY = old))
   Sys.setenv(OPENROUTER_API_KEY = "env-key"); .bw_state$nl_key <- NULL
+  sent_key <- NULL
+  local_mocked_bindings(.bw_openrouter_models = function() stop("offline"),
+    .bw_http_async = function(url, body = NULL, headers = character(), done, fail, timeout = 300) {
+      sent_key <<- headers[["Authorization"]]
+      done(list(data = lapply(seq_along(body$input) - 1, function(i) list(index = i, embedding = list(1, 0)))))
+    })
   testServer(.bw_server(data.frame(x = 1), NULL, "d"), {
     session$setInputs(search_mode = "nl", nl_provider = "openrouter", nl_or_model = "m",
                       nl_key = "", nl_ok = TRUE, nl_confirm = 1)
     ok(identical(nl_cfg()$key, "env-key") && is.null(.bw_state$nl_key), "env var used when no key typed")
+    ok(identical(sent_key, "Bearer env-key"), "model checked with that key")
   })
   .bw_state$nl_cfg <- NULL
 })
@@ -486,12 +493,15 @@ test_that("natural-language search: a search made while busy waits its turn", {
   testServer(.bw_server(d, NULL, "d"), {
     session$setInputs(search_mode = "nl", nl_provider = "ollama", nl_host = "http://localhost:11434",
                       nl_ol_model = "m", nl_ok = TRUE, nl_confirm = 1)
-    ok(nl_q$inflight && length(queue) == 1 && grepl("Embedding 2 variables", nl_busy()), "preparing in the background")
+    ok(nl_checking() && is.null(nl_cfg()) && grepl("Checking", nl_check_msg()), "model checked first")
+    queue[[1]]()                                   # check passes -> set up, preparing
+    ok(!nl_checking() && !is.null(nl_cfg()), "set up after the check")
+    ok(nl_q$inflight && length(queue) == 2 && grepl("Embedding 2 variables", nl_busy()), "preparing in the background")
     session$setInputs(search = "age", search_go = list(q = "age", t = 1))
-    ok(identical(nl_q$pending, "age") && length(queue) == 1, "search queued, not sent twice")
-    queue[[1]]()                                   # variables embedded -> queued search starts
-    ok(length(queue) == 2 && nl_q$inflight, "queued search sent after preparing")
-    queue[[2]]()
+    ok(identical(nl_q$pending, "age") && length(queue) == 2, "search queued, not sent twice")
+    queue[[2]]()                                   # variables embedded -> queued search starts
+    ok(length(queue) == 3 && nl_q$inflight, "queued search sent after preparing")
+    queue[[3]]()
     ok(!nl_q$inflight && names(nl_scores())[1] == "age" && !nzchar(nl_busy()), "search result arrives")
   })
   .bw_state$nl_cache <- NULL; .bw_state$nl_cfg <- NULL
@@ -563,4 +573,40 @@ test_that("Excl. values: user-listed codes, positive or negative", {
     ok(grepl("Not understood (ignored): zz", details()$base_note, fixed = TRUE), "bad entry noted")
     ok(grepl("NA + listed values", as.character(output$details$html), fixed = TRUE), "Missing says listed values")
   })
+})
+
+test_that("natural-language search: model prompts, OpenRouter list, failed check", {
+  skip_if_not_installed("curl"); skip_if_not_installed("jsonlite")
+  q <- .bw_nl_profile("qwen/qwen3-embedding-8b")
+  ok(grepl("^Instruct:", q$query) && identical(q$dims, 1024L) && q$doc == "", "qwen3 profile")
+  ok(.bw_nl_profile("nomic-embed-text:latest")$doc == "search_document: ", "nomic doc prefix")
+  ok(.bw_nl_profile("intfloat/multilingual-e5-large")$query == "query: ", "e5 query prefix")
+  ok(.bw_nl_profile("embeddinggemma:300m")$query == "task: search result | query: ", "embeddinggemma")
+  u <- .bw_nl_profile("some-future-embedder")
+  ok(u$query == "" && u$doc == "" && is.null(u$dims), "unknown model: no prefixes")
+  old <- options(browse.nl_query_prefix = "Q: ", browse.nl_doc_prefix = "D: "); on.exit(options(old))
+  ok(.bw_nl_query("x", "anything") == "Q: x" &&
+       startsWith(.bw_nl_docs(data.frame(a = 1), "anything"), "D: a"), "options override")
+  options(old)
+
+  .bw_state$or_models <- NULL
+  local_mocked_bindings(.bw_http = function(url, ...) list(data = list(
+    list(id = "b/expensive", pricing = list(prompt = "0.00000013")),
+    list(id = "a/cheap", pricing = list(prompt = "0.00000001")),
+    list(id = "c/gratis:free", pricing = list(prompt = "0")))))
+  m <- .bw_openrouter_models()
+  ok(identical(m$id, c("a/cheap", "b/expensive")) && abs(m$price[1] - 0.01) < 1e-9,
+     "cheapest first, free left out, US$ per million")
+  .bw_state$or_models <- NULL
+
+  # a model that fails keeps the dialog open with the error, and sets nothing up
+  local_mocked_bindings(.bw_http_async = function(url, body = NULL, headers = character(), done, fail, timeout = 300)
+    fail(simpleError("model \"nope\" not found")))
+  testServer(.bw_server(data.frame(x = 1), NULL, "d"), {
+    session$setInputs(search_mode = "nl", nl_provider = "ollama", nl_host = "http://localhost:11434",
+                      nl_ol_model = "nope", nl_ok = TRUE, nl_confirm = 1)
+    ok(is.null(nl_cfg()) && !nl_checking() && grepl("didn't work.*not found", nl_check_msg()),
+       paste("failed check reported:", nl_check_msg()))
+  })
+  .bw_state$nl_cfg <- NULL
 })

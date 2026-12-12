@@ -1278,7 +1278,9 @@ Shiny.addCustomMessageHandler('bw_closed', function(m) {
     # `prepare`: only embed the variables (done when the settings are confirmed
     # or new data are loaded), so the first search is quick.
     nl_q <- new.env()                               # request queue state
-    nl_q$inflight <- FALSE; nl_q$pending <- NULL
+    nl_checking <- shiny::reactiveVal(FALSE)        # model check on confirm
+    nl_check_msg <- shiny::reactiveVal("")
+    nl_q$inflight <- FALSE; nl_q$pending <- NULL; nl_q$check <- 0
     run_nl <- function(q = "", prepare = FALSE) {
       q <- trimws(q %||% ""); cfg <- shiny::isolate(nl_cfg())
       df <- shiny::isolate(rv$df); ver <- shiny::isolate(rv$version)
@@ -1318,6 +1320,7 @@ Shiny.addCustomMessageHandler('bw_closed', function(m) {
       else sprintf("%s. Ranked by similarity; the top %d count as matches.", src, min(nl_top, length(s)))
     })
     show_nl_dialog <- function() {
+      nl_check_msg(""); nl_checking(FALSE)
       prev <- .bw_state$nl_cfg %||% list(provider = getOption("browse.nl_provider", "openrouter"))
       miss <- .bw_nl_missing()
       shiny::showModal(shiny::modalDialog(
@@ -1344,9 +1347,7 @@ Shiny.addCustomMessageHandler('bw_closed', function(m) {
         shiny::radioButtons("nl_provider", "Embedding model from", selected = prev$provider,
           choices = c("OpenRouter (your API key)" = "openrouter", "Ollama (on this computer)" = "ollama")),
         shiny::conditionalPanel("input.nl_provider == 'openrouter'",
-          shiny::textInput("nl_or_model", "Model", width = "100%",
-            value = if (identical(prev$provider, "openrouter") && length(prev$model)) prev$model
-                    else .bw_nl_default_model("openrouter")),
+          shiny::uiOutput("nl_or_ui"),
           shiny::passwordInput("nl_key", "API key", width = "100%",
             placeholder = if (nzchar(.bw_state$nl_key %||% "")) "(using the key entered earlier)"
                           else if (nzchar(Sys.getenv("OPENROUTER_API_KEY"))) "(using OPENROUTER_API_KEY)"
@@ -1356,13 +1357,37 @@ Shiny.addCustomMessageHandler('bw_closed', function(m) {
         shiny::conditionalPanel("input.nl_provider == 'ollama'",
           shiny::textInput("nl_host", "Ollama address", width = "100%",
                            value = prev$host %||% .bw_ollama_host()),
-          shiny::uiOutput("nl_ollama_ui")),
+          shiny::uiOutput("nl_ollama_ui"),
+          shiny::actionLink("nl_ol_refresh", "Refresh the list of models")),
         shiny::checkboxInput("nl_ok", width = "100%",
           "I have checked that sending this dataset's metadata to the chosen service is allowed"),
+        shiny::uiOutput("nl_check"),
         footer = shiny::tagList(shiny::actionButton("nl_cancel", "Cancel"),
           shiny::actionButton("nl_confirm", "Use natural language", class = "btn-primary"))))
     }
+    # OpenRouter's embedding models, cheapest first, with prices; typing any
+    # other model ID is allowed. Falls back to a text box if the list can't
+    # be fetched.
+    output$nl_or_ui <- shiny::renderUI({
+      prev <- .bw_state$nl_cfg
+      want <- if (identical(prev$provider, "openrouter") && length(prev$model)) prev$model
+              else .bw_nl_default_model("openrouter")
+      ms <- if (length(.bw_nl_missing())) NULL
+            else tryCatch(.bw_openrouter_models(), error = function(e) NULL)
+      if (is.null(ms))
+        return(shiny::textInput("nl_or_model", "Model (OpenRouter model ID)", value = want, width = "100%"))
+      ids <- unique(c(if (!want %in% ms$id) want, ms$id))
+      lab <- ifelse(ids %in% ms$id,
+                    sprintf("%s  ($%s per million tokens)", ids,
+                            format(ms$price[match(ids, ms$id)], drop0trailing = TRUE, trim = TRUE)),
+                    ids)
+      shiny::tagList(
+        shiny::selectizeInput("nl_or_model", "Model", choices = stats::setNames(ids, lab),
+          selected = want, width = "100%", options = list(create = TRUE)),
+        shiny::p(class = "bw-key-note", "Cheapest first. You can also type another OpenRouter model ID."))
+    })
     output$nl_ollama_ui <- shiny::renderUI({
+      input$nl_ol_refresh
       host <- input$nl_host %||% .bw_ollama_host()
       if (length(.bw_nl_missing())) return(NULL)
       far <- if (!.bw_is_local_host(host)) shiny::p(class = "bw-msg",
@@ -1374,13 +1399,16 @@ Shiny.addCustomMessageHandler('bw_closed', function(m) {
           paste0("Can't reach Ollama at ", host, ". Is it running? (", .bw_err(ms), ")"))))
       if (!length(ms))
         return(shiny::tagList(far, shiny::p(class = "bw-msg",
-          "No embedding models found in Ollama. Install one, e.g. ollama pull qwen3-embedding:0.6b")))
+          "No embedding models found in Ollama. Install one in a terminal, for example",
+          shiny::tags$code("ollama pull embeddinggemma"), "or",
+          shiny::tags$code("ollama pull qwen3-embedding:0.6b"), ", then click Refresh.")))
       prev <- .bw_state$nl_cfg
       sel <- if (identical(prev$provider, "ollama") && isTRUE(prev$model %in% ms)) prev$model
              else if (.bw_nl_default_model("ollama") %in% ms) .bw_nl_default_model("ollama") else ms[1]
       shiny::tagList(far, shiny::selectInput("nl_ol_model", "Model", choices = ms, selected = sel))
     })
     shiny::observeEvent(input$nl_cancel, {
+      nl_q$check <- nl_q$check + 1; nl_checking(FALSE); nl_check_msg("")   # drop a running check
       shiny::removeModal()
       if (is.null(nl_cfg())) shiny::updateRadioButtons(session, "search_mode", selected = "regex")
     })
@@ -1388,6 +1416,7 @@ Shiny.addCustomMessageHandler('bw_closed', function(m) {
       fail <- function(m) shiny::showNotification(m, type = "warning", duration = 6)
       if (length(.bw_nl_missing())) return(fail("Install the packages listed first."))
       if (!isTRUE(input$nl_ok)) return(fail("Tick the box to confirm that sending the metadata is allowed."))
+      new_key <- NULL
       if (identical(input$nl_provider, "ollama")) {
         cfg <- list(provider = "ollama", model = input$nl_ol_model %||% "", host = input$nl_host)
       } else {
@@ -1396,14 +1425,35 @@ Shiny.addCustomMessageHandler('bw_closed', function(m) {
         key <- if (nzchar(new_key)) new_key else .bw_state$nl_key %||% ""
         if (!nzchar(key)) key <- Sys.getenv("OPENROUTER_API_KEY")
         if (!nzchar(key)) return(fail("Enter an OpenRouter API key, or set OPENROUTER_API_KEY."))
-        if (nzchar(new_key)) .bw_state$nl_key <- new_key          # this R session only
         cfg <- list(provider = "openrouter", model = trimws(input$nl_or_model %||% ""), key = key)
       }
       if (!nzchar(cfg$model)) return(fail("Choose a model."))
-      .bw_state$nl_cfg <- cfg[names(cfg) != "key"]                # pre-fills the dialog
-      nl_cfg(cfg); shiny::removeModal()
-      run_nl(prepare = TRUE)                       # embed the variables now
-      run_nl(input$search)                         # (queued behind it)
+      if (nl_checking()) return()
+      # Try the model on one phrase before closing the dialog, so a wrong
+      # model name or key shows up here (in the background: the app stays
+      # usable while Ollama loads the model).
+      nl_checking(TRUE); nl_q$check <- nl_q$check + 1; id <- nl_q$check
+      nl_check_msg(paste("Checking the model\u2026",
+        if (identical(cfg$provider, "ollama")) "The first time can take a minute while Ollama loads it." else ""))
+      .bw_embed_async("variable search test", cfg,
+        done = function(m) {
+          if (!identical(id, nl_q$check)) return()            # cancelled meanwhile
+          nl_checking(FALSE); nl_check_msg("")
+          if (nzchar(new_key %||% "")) .bw_state$nl_key <- new_key        # this R session only
+          .bw_state$nl_cfg <- cfg[names(cfg) != "key"]                    # pre-fills the dialog
+          nl_cfg(cfg); shiny::removeModal(session)
+          run_nl(prepare = TRUE)                   # embed the variables now
+          run_nl(shiny::isolate(input$search))     # (queued behind it)
+        },
+        fail = function(e) {
+          if (!identical(id, nl_q$check)) return()
+          nl_checking(FALSE)
+          nl_check_msg(paste0("The model didn't work: ", .bw_err(e)))
+        })
+    })
+    output$nl_check <- shiny::renderUI({
+      m <- nl_check_msg()
+      if (nzchar(m)) shiny::p(class = if (nl_checking()) "bw-muted" else "bw-msg", m)
     })
 
     matches <- shiny::reactive({
@@ -1991,9 +2041,13 @@ browse_data <- function() invisible(.bw_state$df)
 #'   (`"openrouter"` or `"ollama"`), `browse.nl_model` (OpenRouter model,
 #'   `"qwen/qwen3-embedding-8b"`), `browse.nl_ollama_model`,
 #'   `browse.ollama_host` (`"http://localhost:11434"`), `browse.nl_top` (`25`:
-#'   how many top-ranked variables count as matches). Needs the curl and
-#'   jsonlite packages; the OpenRouter key is read from `OPENROUTER_API_KEY`
-#'   or typed in the app (kept for the R session only).
+#'   how many top-ranked variables count as matches),
+#'   `browse.nl_query_prefix` and `browse.nl_doc_prefix` (text put before the
+#'   search and before each variable's metadata; by default the prompts
+#'   known for the model, e.g. `"search_query: "` for nomic models, else
+#'   none). Needs the curl and jsonlite packages; the OpenRouter key is read
+#'   from `OPENROUTER_API_KEY` or typed in the app (kept for the R session
+#'   only).
 #'
 #' @section Natural-language search:
 #' The search box can also rank variables by meaning (Natural language,

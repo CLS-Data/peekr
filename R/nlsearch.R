@@ -101,15 +101,35 @@
   vapply(ms[keep], function(m) m$name, "")
 }
 
-# Qwen3 embeddings: retrieval queries work better with an instruction, and
-# they can be shortened to 1024 dimensions (much less memory, same ranking
-# quality for this use).
-.bw_is_qwen3 <- function(model) grepl("qwen3-embedding", model, ignore.case = TRUE)
+# Model-specific prompts. Many embedding models are trained with a prefix on
+# search queries (and some on the documents searched); using it improves the
+# ranking. Matched on the model name, first match wins; a model not listed
+# gets no prefixes, which still works. `dims` shortens the embeddings (only
+# for models trained for that). A new model family is one more row here, and
+# options(browse.nl_query_prefix, browse.nl_doc_prefix) override for any model.
+.bw_nl_retrieval <- "Represent this sentence for searching relevant passages: "
+.bw_nl_profiles <- list(
+  list(pattern = "qwen3-embedding", dims = 1024L,
+       query = paste0("Instruct: Given a description of what a researcher is looking for, ",
+                      "find matching survey variables\nQuery: ")),
+  list(pattern = "nomic-embed", query = "search_query: ", doc = "search_document: "),
+  list(pattern = "embeddinggemma", query = "task: search result | query: ",
+       doc = "title: none | text: "),
+  list(pattern = "(^|[/:-])e5[-:]|multilingual-e5", query = "query: ", doc = "passage: "),
+  list(pattern = "mxbai-embed-large|snowflake-arctic-embed|bge-(small|base|large)-(en|zh)",
+       query = .bw_nl_retrieval)
+)
+.bw_nl_profile <- function(model) {
+  hit <- Find(function(p) grepl(p$pattern, model %||% "", ignore.case = TRUE), .bw_nl_profiles)
+  list(query = getOption("browse.nl_query_prefix", hit$query %||% ""),
+       doc   = getOption("browse.nl_doc_prefix", hit$doc %||% ""),
+       dims  = hit$dims)
+}
 
 # One embedding request for the texts `tx`: url, body, headers.
 .bw_embed_req <- function(tx, cfg) {
-  dims <- if (.bw_is_qwen3(cfg$model)) list(dimensions = 1024L)
-  body <- c(list(model = cfg$model, input = as.list(tx)), dims)
+  dims <- .bw_nl_profile(cfg$model)$dims
+  body <- c(list(model = cfg$model, input = as.list(tx)), if (!is.null(dims)) list(dimensions = dims))
   if (identical(cfg$provider, "ollama"))
     return(list(url = paste0(.bw_ollama_url(cfg$host), "/api/embed"), body = body))
   if (!nzchar(cfg$key %||% "")) stop("No OpenRouter API key.", call. = FALSE)
@@ -129,7 +149,8 @@
   do.call(rbind, lapply(e, function(v) as.numeric(unlist(v))))
 }
 .bw_embed_norm <- function(m, cfg) {
-  if (.bw_is_qwen3(cfg$model) && ncol(m) > 1024) m <- m[, 1:1024, drop = FALSE]
+  dims <- .bw_nl_profile(cfg$model)$dims
+  if (!is.null(dims) && ncol(m) > dims) m <- m[, seq_len(dims), drop = FALSE]
   m / pmax(sqrt(rowSums(m^2)), 1e-12)
 }
 .bw_batches <- function(n, batch = 128) split(seq_len(n), ceiling(seq_len(n) / batch))
@@ -161,10 +182,26 @@
   if (!length(texts)) done(matrix(numeric(), 0, 0)) else step(1)
 }
 
-.bw_nl_query <- function(q, model) {
-  if (!.bw_is_qwen3(model)) return(q)
-  paste0("Instruct: Given a description of what a researcher is looking for, ",
-         "find matching survey variables\nQuery: ", q)
+.bw_nl_query <- function(q, model) paste0(.bw_nl_profile(model)$query, q)
+# The variable texts as embedded (with the model's document prefix, if any).
+.bw_nl_docs <- function(df, model) paste0(.bw_nl_profile(model)$doc, .bw_var_texts(df))
+
+# OpenRouter's embedding models with their price (US$ per million input
+# tokens), cheapest first. The list is public (no key needed) and fetched
+# once per R session, so new models appear without a peekr update. Free
+# models are left out: free tiers can have looser data-use terms.
+.bw_openrouter_models <- function() {
+  if (!is.null(.bw_state$or_models)) return(.bw_state$or_models)
+  r <- .bw_http(sub("/embeddings$", "/embeddings/models", .bw_openrouter_url), timeout = 8)
+  d <- r$data %||% list()
+  id <- vapply(d, function(m) as.character(m$id %||% NA), "")
+  price <- vapply(d, function(m) suppressWarnings(as.numeric(m$pricing$prompt %||% NA)), 1) * 1e6
+  keep <- !is.na(id) & !is.na(price) & price > 0 & !grepl(":free$", id)
+  out <- data.frame(id = id[keep], price = price[keep], stringsAsFactors = FALSE)
+  out <- out[order(out$price, out$id), , drop = FALSE]
+  if (!nrow(out)) stop("OpenRouter listed no embedding models.", call. = FALSE)
+  .bw_state$or_models <- out
+  out
 }
 
 # Variable embeddings, cached in memory per provider, model and text, so
@@ -197,7 +234,7 @@
 # with NULL), e.g. to load the model and prepare before the first search.
 # `progress(n)` is called before n variables are embedded.
 .bw_nl_rank_async <- function(df, query, cfg, done, fail, progress = NULL) {
-  texts <- .bw_var_texts(df); cache <- .bw_nl_cache()
+  texts <- .bw_nl_docs(df, cfg$model); cache <- .bw_nl_cache()
   k <- .bw_nl_todo(texts, cfg)
   ranked <- function() {
     if (is.null(query)) return(done(NULL))
@@ -217,7 +254,7 @@
 
 # Similarity of each variable to the query, named by variable, best first.
 .bw_nl_rank <- function(df, query, cfg, progress = NULL) {
-  texts <- .bw_var_texts(df)
+  texts <- .bw_nl_docs(df, cfg$model)
   vm <- .bw_var_embeddings(texts, cfg, progress)
   qv <- .bw_embed(.bw_nl_query(query, cfg$model), cfg)[1, ]
   if (length(qv) != ncol(vm)) stop("Query and variable embeddings differ in size.", call. = FALSE)

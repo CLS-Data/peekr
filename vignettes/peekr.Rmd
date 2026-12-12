@@ -105,14 +105,23 @@ them.
 
 It uses an embedding model, from either:
 
-- **OpenRouter**, with your own API key. The default model,
-  `qwen/qwen3-embedding-8b`, costs less than a US cent for a dataset with a
-  few thousand variables. Set the key in `OPENROUTER_API_KEY`
+- **OpenRouter**, with your own API key. The app lists OpenRouter's current
+  embedding models, cheapest first, with their prices (you can also type a
+  model ID). The default, `qwen/qwen3-embedding-8b`, costs less than a US
+  cent for a dataset with a few thousand variables. Set the key in
+  `OPENROUTER_API_KEY`
   (for example in `~/.Renviron`), or type it in the app, where it is kept for
   the R session only and never saved.
 - **Ollama** on your computer, with any embedding model you have installed
-  (for example `ollama pull qwen3-embedding:0.6b`). Nothing leaves your
-  machine.
+  (for example `ollama pull embeddinggemma` or
+  `ollama pull qwen3-embedding:0.6b`; *Refresh the list of models* picks up
+  one installed while the dialog is open). Nothing leaves your machine.
+
+When you confirm, the app tries the model on a test phrase, so a wrong model
+name or key shows up straight away. Models that work best with a prompt
+before the search (such as Qwen3, nomic, e5 and EmbeddingGemma models) get
+it automatically; any other embedding model works without one, and
+`options(browse.nl_query_prefix, browse.nl_doc_prefix)` set your own.
 
 It needs the curl and jsonlite packages. The first search embeds every
 variable, which takes a few seconds; later searches only embed the query.
