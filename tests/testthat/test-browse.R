@@ -396,7 +396,7 @@ test_that("natural-language search: metadata only, ranking, settings", {
   sent <- new.env(); sent$bodies <- list(); sent$headers <- list()
   vec <- function(t) c(grepl("income|money|earn", t, TRUE), grepl("\\bage\\b|old", t, TRUE),
                        grepl("smok|cigar", t, TRUE), 0.05)
-  local_mocked_bindings(.bw_http = function(url, body = NULL, headers = character(), timeout = 120) {
+  fake <- function(url, body = NULL, headers = character(), timeout = 120) {
     sent$bodies[[length(sent$bodies) + 1]] <- body; sent$headers[[length(sent$headers) + 1]] <- headers
     if (grepl("/api/tags$", url))
       return(list(models = list(list(name = "nomic-embed-text", capabilities = list("embedding")),
@@ -405,7 +405,10 @@ test_that("natural-language search: metadata only, ranking, settings", {
     if (grepl("/api/embed$", url)) return(list(embeddings = lapply(inp, vec)))
     d <- lapply(seq_along(inp), function(i) list(index = i - 1L, embedding = vec(inp[i])))
     list(data = rev(d))                          # out of order on purpose
-  })
+  }
+  local_mocked_bindings(.bw_http = fake, .bw_http_async = function(url, body = NULL, headers = character(),
+                                                                   done, fail, timeout = 300)
+    done(fake(url, body, headers)))
   .bw_state$nl_cache <- NULL; .bw_state$nl_cfg <- NULL; .bw_state$nl_key <- NULL
   d <- data.frame(id = 1:3, inc = c(10, 20, 30), smk = c("never smoked", "SECRETVALUE", "daily"),
                   stringsAsFactors = FALSE)
@@ -443,6 +446,7 @@ test_that("natural-language search: metadata only, ranking, settings", {
     session$setInputs(nl_ok = TRUE, nl_confirm = 2)
     ok(identical(nl_cfg()$key, "pasted-key") && identical(.bw_state$nl_key, "pasted-key") &&
        is.null(.bw_state$nl_cfg$key), "key kept for the session, not in the saved settings")
+    ok(!nl_q$inflight && nzchar(output$nl_status), "variables embedded when settings are confirmed")
     session$setInputs(search = "smoking habits", search_go = list(q = "smoking habits", t = 1))
     sv <- shown_vars()
     ok(nrow(sv) == 4 && sv$name[1] == "smk" && "score" %in% names(sv), "all variables ranked, best first, with scores")
@@ -467,4 +471,41 @@ test_that("natural-language search: OpenRouter key from the environment", {
     ok(identical(nl_cfg()$key, "env-key") && is.null(.bw_state$nl_key), "env var used when no key typed")
   })
   .bw_state$nl_cfg <- NULL
+})
+
+test_that("natural-language search: a search made while busy waits its turn", {
+  skip_if_not_installed("curl"); skip_if_not_installed("jsonlite")
+  queue <- list()                                 # requests held until released
+  local_mocked_bindings(.bw_http_async = function(url, body = NULL, headers = character(), done, fail, timeout = 300) {
+    inp <- unlist(body$input)
+    queue[[length(queue) + 1]] <<- function() done(list(embeddings = lapply(inp, function(t)
+      c(grepl("inc", t), grepl("age", t), 0.1))))
+  })
+  .bw_state$nl_cache <- NULL
+  d <- data.frame(inc = 1, age = 2)
+  testServer(.bw_server(d, NULL, "d"), {
+    session$setInputs(search_mode = "nl", nl_provider = "ollama", nl_host = "http://localhost:11434",
+                      nl_ol_model = "m", nl_ok = TRUE, nl_confirm = 1)
+    ok(nl_q$inflight && length(queue) == 1 && grepl("Embedding 2 variables", nl_busy()), "preparing in the background")
+    session$setInputs(search = "age", search_go = list(q = "age", t = 1))
+    ok(identical(nl_q$pending, "age") && length(queue) == 1, "search queued, not sent twice")
+    queue[[1]]()                                   # variables embedded -> queued search starts
+    ok(length(queue) == 2 && nl_q$inflight, "queued search sent after preparing")
+    queue[[2]]()
+    ok(!nl_q$inflight && names(nl_scores())[1] == "age" && !nzchar(nl_busy()), "search result arrives")
+  })
+  .bw_state$nl_cache <- NULL; .bw_state$nl_cfg <- NULL
+})
+
+test_that("Open .dta: system dialog outside the Viewer, button re-enabled after", {
+  calls <- list()
+  local_mocked_bindings(.bw_pick_file = function(dir = NULL, in_viewer = TRUE) {
+    calls[[length(calls) + 1]] <<- in_viewer; NULL })
+  testServer(.bw_server(), {
+    session$setInputs(bw_in_frame = FALSE, load = 1); session$flushReact()
+    ok(length(calls) == 1 && identical(calls[[1]], FALSE), "dialog run, not in the Viewer")
+    ok(!picking, "ready for the next click")
+    session$setInputs(bw_in_frame = TRUE, load = 2); session$flushReact()
+    ok(length(calls) == 2 && isTRUE(calls[[2]]), "in the Viewer: RStudio's dialog allowed")
+  })
 })

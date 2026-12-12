@@ -48,12 +48,39 @@
 # One JSON request (POST with a body, else GET). Kept separate so tests can
 # replace it. Errors carry the server's message.
 .bw_http <- function(url, body = NULL, headers = character(), timeout = 120) {
+  .bw_http_parse(curl::curl_fetch_memory(url, handle = .bw_http_handle(body, headers, timeout)), url)
+}
+
+# The same without blocking R: the request runs in the background (polled
+# from the `later` event loop that Shiny and the console use), so the app
+# stays usable; `done(result)` or `fail(error)` is called when it finishes.
+.bw_http_async <- function(url, body = NULL, headers = character(), done, fail, timeout = 300) {
+  pool <- curl::new_pool()
+  curl::curl_fetch_multi(url, handle = .bw_http_handle(body, headers, timeout), pool = pool,
+    done = function(r) {
+      res <- tryCatch(.bw_http_parse(r, url), error = function(e) e)
+      if (inherits(res, "error")) fail(res) else done(res)
+    },
+    fail = function(msg) fail(simpleError(msg)))
+  poll <- function() {
+    st <- tryCatch(curl::multi_run(timeout = 0, poll = TRUE, pool = pool),
+                   error = function(e) { fail(e); list(pending = 0) })
+    if (st$pending > 0) later::later(poll, 0.05)
+  }
+  poll()
+  invisible()
+}
+
+.bw_http_handle <- function(body, headers, timeout) {
   h <- curl::new_handle(timeout = timeout, useragent = "peekr (R package)")
   hdr <- c(headers, if (!is.null(body)) c("Content-Type" = "application/json"))
   if (length(hdr)) curl::handle_setheaders(h, .list = as.list(hdr))
   if (!is.null(body))
     curl::handle_setopt(h, copypostfields = jsonlite::toJSON(body, auto_unbox = TRUE, digits = NA))
-  r <- curl::curl_fetch_memory(url, handle = h)
+  h
+}
+
+.bw_http_parse <- function(r, url) {
   txt <- rawToChar(r$content); Encoding(txt) <- "UTF-8"
   out <- tryCatch(jsonlite::fromJSON(txt, simplifyVector = FALSE), error = function(e) NULL)
   if (r$status_code >= 400 || is.null(out)) {
@@ -79,32 +106,59 @@
 # quality for this use).
 .bw_is_qwen3 <- function(model) grepl("qwen3-embedding", model, ignore.case = TRUE)
 
+# One embedding request for the texts `tx`: url, body, headers.
+.bw_embed_req <- function(tx, cfg) {
+  dims <- if (.bw_is_qwen3(cfg$model)) list(dimensions = 1024L)
+  body <- c(list(model = cfg$model, input = as.list(tx)), dims)
+  if (identical(cfg$provider, "ollama"))
+    return(list(url = paste0(.bw_ollama_url(cfg$host), "/api/embed"), body = body))
+  if (!nzchar(cfg$key %||% "")) stop("No OpenRouter API key.", call. = FALSE)
+  list(url = .bw_openrouter_url, body = body,
+       headers = c(Authorization = paste("Bearer", cfg$key), `X-Title` = "peekr"))
+}
+# Its response as a matrix, one row per text.
+.bw_embed_parse <- function(r, n, cfg) {
+  if (identical(cfg$provider, "ollama")) e <- r$embeddings
+  else {
+    d <- r$data
+    idx <- vapply(d, function(e) as.integer(e$index %||% NA), 1L)
+    if (!anyNA(idx)) d <- d[order(idx)]
+    e <- lapply(d, function(z) z$embedding)
+  }
+  if (length(e) != n) stop("The embedding service returned the wrong number of results.", call. = FALSE)
+  do.call(rbind, lapply(e, function(v) as.numeric(unlist(v))))
+}
+.bw_embed_norm <- function(m, cfg) {
+  if (.bw_is_qwen3(cfg$model) && ncol(m) > 1024) m <- m[, 1:1024, drop = FALSE]
+  m / pmax(sqrt(rowSums(m^2)), 1e-12)
+}
+.bw_batches <- function(n, batch = 128) split(seq_len(n), ceiling(seq_len(n) / batch))
+
 # Embeddings for `texts` as a matrix with unit-length rows.
 .bw_embed <- function(texts, cfg, batch = 128) {
   if (!length(texts)) return(matrix(numeric(), 0, 0))
-  dims <- if (.bw_is_qwen3(cfg$model)) 1024L else NULL
-  one <- function(tx) {
-    if (identical(cfg$provider, "ollama")) {
-      r <- .bw_http(paste0(.bw_ollama_url(cfg$host), "/api/embed"),
-                    c(list(model = cfg$model, input = as.list(tx)), if (!is.null(dims)) list(dimensions = dims)))
-      e <- r$embeddings
-    } else {
-      if (!nzchar(cfg$key %||% "")) stop("No OpenRouter API key.", call. = FALSE)
-      r <- .bw_http(.bw_openrouter_url,
-                    c(list(model = cfg$model, input = as.list(tx)), if (!is.null(dims)) list(dimensions = dims)),
-                    c(Authorization = paste("Bearer", cfg$key), `X-Title` = "peekr"))
-      d <- r$data
-      idx <- vapply(d, function(e) as.integer(e$index %||% NA), 1L)
-      if (!anyNA(idx)) d <- d[order(idx)]
-      e <- lapply(d, function(z) z$embedding)
-    }
-    if (length(e) != length(tx)) stop("The embedding service returned the wrong number of results.", call. = FALSE)
-    do.call(rbind, lapply(e, function(v) as.numeric(unlist(v))))
+  m <- do.call(rbind, lapply(.bw_batches(length(texts), batch), function(g) {
+    q <- .bw_embed_req(texts[g], cfg)
+    .bw_embed_parse(.bw_http(q$url, q$body, q$headers %||% character()), length(g), cfg)
+  }))
+  .bw_embed_norm(m, cfg)
+}
+
+# The same without blocking: batches one after another, then done(matrix).
+.bw_embed_async <- function(texts, cfg, done, fail, batch = 128) {
+  groups <- .bw_batches(length(texts), batch); parts <- vector("list", length(groups))
+  step <- function(i) {
+    if (i > length(groups)) return(done(.bw_embed_norm(do.call(rbind, parts), cfg)))
+    g <- groups[[i]]
+    q <- tryCatch(.bw_embed_req(texts[g], cfg), error = function(e) e)
+    if (inherits(q, "error")) return(fail(q))
+    .bw_http_async(q$url, q$body, q$headers %||% character(), fail = fail, done = function(r) {
+      m <- tryCatch(.bw_embed_parse(r, length(g), cfg), error = function(e) e)
+      if (inherits(m, "error")) return(fail(m))
+      parts[[i]] <<- m; step(i + 1)
+    })
   }
-  groups <- split(seq_along(texts), ceiling(seq_along(texts) / batch))
-  m <- do.call(rbind, lapply(groups, function(g) one(texts[g])))
-  if (!is.null(dims) && ncol(m) > dims) m <- m[, seq_len(dims), drop = FALSE]
-  m / pmax(sqrt(rowSums(m^2)), 1e-12)
+  if (!length(texts)) done(matrix(numeric(), 0, 0)) else step(1)
 }
 
 .bw_nl_query <- function(q, model) {
@@ -121,15 +175,44 @@
 }
 .bw_var_embeddings <- function(texts, cfg, progress = NULL) {
   cache <- .bw_nl_cache()
-  key <- paste(cfg$provider, cfg$model, texts, sep = "\u001f")
-  todo <- which(!vapply(key, exists, TRUE, envir = cache, inherits = FALSE))
-  todo <- todo[!duplicated(key[todo])]
+  k <- .bw_nl_todo(texts, cfg); key <- k$key; todo <- k$todo
   if (length(todo)) {
     if (is.function(progress)) progress(length(todo))
     m <- .bw_embed(texts[todo], cfg)
     for (i in seq_along(todo)) assign(key[todo[i]], m[i, ], envir = cache)
   }
   do.call(rbind, mget(key, envir = cache))
+}
+
+# Variables not yet embedded (cache keys and texts).
+.bw_nl_todo <- function(texts, cfg) {
+  cache <- .bw_nl_cache()
+  key <- paste(cfg$provider, cfg$model, texts, sep = "\u001f")
+  todo <- which(!vapply(key, exists, TRUE, envir = cache, inherits = FALSE))
+  todo <- todo[!duplicated(key[todo])]
+  list(key = key, todo = todo)
+}
+
+# Non-blocking .bw_nl_rank(). `query = NULL` only embeds the variables (done
+# with NULL), e.g. to load the model and prepare before the first search.
+# `progress(n)` is called before n variables are embedded.
+.bw_nl_rank_async <- function(df, query, cfg, done, fail, progress = NULL) {
+  texts <- .bw_var_texts(df); cache <- .bw_nl_cache()
+  k <- .bw_nl_todo(texts, cfg)
+  ranked <- function() {
+    if (is.null(query)) return(done(NULL))
+    vm <- do.call(rbind, mget(k$key, envir = cache))
+    .bw_embed_async(.bw_nl_query(query, cfg$model), cfg, fail = fail, done = function(qm) {
+      if (ncol(qm) != ncol(vm)) return(fail(simpleError("Query and variable embeddings differ in size.")))
+      done(sort(stats::setNames(drop(vm %*% qm[1, ]), names(df)), decreasing = TRUE))
+    })
+  }
+  if (!length(k$todo)) return(ranked())
+  if (is.function(progress)) progress(length(k$todo))
+  .bw_embed_async(texts[k$todo], cfg, fail = fail, done = function(m) {
+    for (i in seq_along(k$todo)) assign(k$key[k$todo[i]], m[i, ], envir = cache)
+    ranked()
+  })
 }
 
 # Similarity of each variable to the query, named by variable, best first.

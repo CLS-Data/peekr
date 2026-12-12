@@ -453,8 +453,11 @@ if (getRversion() < "4.4.0") `%||%` <- function(a, b) if (is.null(a)) b else a
 #   macOS otherwise: the Finder dialog via osascript (default location)
 #   Windows otherwise: choose.files(default = "<dir>/*.dta")
 #   elsewhere: file.choose(), which has no start folder.
-.bw_pick_file <- function(dir = .bw_last_dir()) {
-  if (requireNamespace("rstudioapi", quietly = TRUE) &&
+# `in_viewer`: the app is shown in the RStudio/Positron Viewer. When it is in
+# a separate web browser, RStudio's dialog would open behind it, so the
+# system's own dialog is used (on macOS brought to the front).
+.bw_pick_file <- function(dir = .bw_last_dir(), in_viewer = TRUE) {
+  if (isTRUE(in_viewer) && requireNamespace("rstudioapi", quietly = TRUE) &&
       isTRUE(tryCatch(rstudioapi::isAvailable() && rstudioapi::hasFun("selectFile"),
                       error = function(e) FALSE))) {
     p <- tryCatch(rstudioapi::selectFile(caption = "Open .dta file",
@@ -468,7 +471,7 @@ if (getRversion() < "4.4.0") `%||%` <- function(a, b) if (is.null(a)) b else a
     loc <- if (!is.null(dir))
       sprintf(' default location (POSIX file "%s")', gsub('(["\\\\])', "\\\\\\1", dir)) else ""
     p <- suppressWarnings(tryCatch(system2("osascript", c("-e", shQuote(sprintf(
-      'POSIX path of (choose file with prompt "Open .dta file" of type {"dta"}%s)', loc))),
+      'activate\nPOSIX path of (choose file with prompt "Open .dta file" of type {"dta"}%s)', loc))),
       stdout = TRUE, stderr = FALSE), error = function(e) character()))
     return(if (length(p) && nzchar(p[1])) p[1] else NULL)
   }
@@ -742,6 +745,16 @@ Shiny.addCustomMessageHandler('bw_file', function(m) {
           m.uploaded ? 'Reload unavailable: a dropped file is an uploaded copy. Use Open .dta to load it from disk.' :
           'Reload: no file loaded');
   $('.bw-tb-name').attr('title', m.path || '');
+});
+// ---- Open .dta ----
+// Disable the button while the server's file dialog is open (re-enabled by
+// bw_pick_done), and tell the server whether the app is in a Viewer pane
+// (an iframe) or a browser window of its own.
+$(document).on('click', '#load', function() { $(this).prop('disabled', true); });
+Shiny.addCustomMessageHandler('bw_pick_done', function(m) { $('#load').prop('disabled', false); });
+$(document).on('shiny:connected', function() {
+  var framed = true; try { framed = window.self !== window.top; } catch (e) {}
+  Shiny.setInputValue('bw_in_frame', framed);
 });
 // ---- Search mode ----
 // Natural-language search runs on Enter (each search may call an API).
@@ -1118,7 +1131,26 @@ Shiny.addCustomMessageHandler('bw_closed', function(m) {
       rv$version <- rv$version + 1L
       invisible(TRUE)
     }
-    shiny::observeEvent(input$load, load_file(.bw_pick_file()))
+    # Open .dta: the file dialog blocks R until it closes, and may open behind
+    # the browser window. So: say so in the app first (the picker runs after
+    # this message has been sent), and keep the button disabled meanwhile
+    # (the browser disables it on click), so extra clicks can't queue dialogs.
+    picking <- FALSE
+    shiny::observeEvent(input$load, {
+      if (picking) return()
+      picking <<- TRUE
+      shiny::showNotification(id = "bw_pick", duration = NULL, type = "message",
+        "Choose a .dta file in the file dialog. It may have opened behind this window.")
+      in_viewer <- !identical(input$bw_in_frame, FALSE)
+      session$onFlushed(function() {
+        on.exit({
+          picking <<- FALSE
+          shiny::removeNotification("bw_pick", session)
+          session$sendCustomMessage("bw_pick_done", list())
+        })
+        load_file(.bw_pick_file(in_viewer = in_viewer))
+      }, once = TRUE)
+    })
     # Drag-and-drop: Shiny has saved an uploaded copy in a temp file.
     shiny::observeEvent(input$drop_file, {
       f <- input$drop_file
@@ -1165,7 +1197,11 @@ Shiny.addCustomMessageHandler('bw_closed', function(m) {
     nl_cfg <- shiny::reactiveVal(NULL)
     nl_scores <- shiny::reactiveVal(NULL)          # named similarities, best first
     nl_top <- getOption("browse.nl_top", 25)       # how many count as matches
-    shiny::observeEvent(rv$version, nl_scores(NULL), ignoreInit = TRUE)
+    nl_busy <- shiny::reactiveVal("")             # status while a request runs
+    shiny::observeEvent(rv$version, {
+      nl_scores(NULL)
+      if (nl_mode() && !is.null(nl_cfg())) run_nl(prepare = TRUE)   # new data
+    }, ignoreInit = TRUE)
     shiny::observeEvent(input$search_mode, {
       nl <- nl_mode()
       session$sendCustomMessage("bw_search_mode", list(nl = nl,
@@ -1180,20 +1216,46 @@ Shiny.addCustomMessageHandler('bw_closed', function(m) {
       if (nl_mode() && !nzchar(trimws(input$search %||% ""))) nl_scores(NULL)
     })
     shiny::observeEvent(input$search_go, if (nl_mode()) run_nl(input$search_go$q))
-    run_nl <- function(q) {
-      q <- trimws(q %||% ""); cfg <- nl_cfg()
-      if (!nzchar(q) || is.null(cfg) || is.null(rv$df)) { nl_scores(NULL); return(invisible()) }
-      r <- shiny::withProgress(message = "Natural-language search", value = 0.2,
-        tryCatch(.bw_nl_rank(rv$df, q, cfg, progress = function(n)
-          shiny::setProgress(0.4, detail = sprintf("embedding %s variables", .bw_count(n)))),
-          error = function(e) e))
-      if (inherits(r, "error")) {
-        rv$msg <- paste("Natural-language search failed:", .bw_err(r)); nl_scores(NULL)
-      } else { rv$msg <- ""; nl_scores(r) }
+    # Requests run in the background (.bw_nl_rank_async), so the app stays
+    # usable while Ollama loads a model or variables are embedded. One at a
+    # time: a search made meanwhile waits and runs next (the latest only).
+    # `prepare`: only embed the variables (done when the settings are confirmed
+    # or new data are loaded), so the first search is quick.
+    nl_q <- new.env()                               # request queue state
+    nl_q$inflight <- FALSE; nl_q$pending <- NULL
+    run_nl <- function(q = "", prepare = FALSE) {
+      q <- trimws(q %||% ""); cfg <- shiny::isolate(nl_cfg())
+      df <- shiny::isolate(rv$df); ver <- shiny::isolate(rv$version)
+      if (is.null(cfg) || is.null(df)) return(invisible())
+      if (!prepare && !nzchar(q)) { nl_scores(NULL); return(invisible()) }
+      if (nl_q$inflight) {
+        if (!prepare) { nl_q$pending <- q; nl_busy("Waiting for the variables to be embedded\u2026") }
+        return(invisible())
+      }
+      nl_q$inflight <- TRUE
+      nl_busy(if (prepare) "Preparing\u2026" else "Searching\u2026")
+      finish <- function() {
+        nl_q$inflight <- FALSE; nl_busy("")
+        if (!is.null(nl_q$pending)) { p <- nl_q$pending; nl_q$pending <- NULL; run_nl(p) }
+      }
+      .bw_nl_rank_async(df, if (prepare) NULL else q, cfg,
+        progress = function(n) nl_busy(sprintf("Embedding %s variables\u2026%s", .bw_count(n),
+          if (identical(cfg$provider, "ollama")) " The first time can take a minute while Ollama loads the model." else "")),
+        done = function(s) {
+          if (!prepare && identical(ver, shiny::isolate(rv$version))) { rv$msg <- ""; nl_scores(s) }
+          finish()
+        },
+        fail = function(e) {
+          rv$msg <- paste("Natural-language search failed:", .bw_err(e))
+          if (!prepare) nl_scores(NULL)
+          finish()
+        })
+      invisible()
     }
     output$nl_status <- shiny::renderText({
       cfg <- nl_cfg()
       if (is.null(cfg)) return("Not set up.")
+      if (nzchar(nl_busy())) return(nl_busy())
       src <- paste(if (identical(cfg$provider, "ollama")) "Ollama" else "OpenRouter", "\u00b7", cfg$model)
       s <- nl_scores()
       if (is.null(s)) paste0(src, ". Press Enter to search.")
@@ -1284,7 +1346,8 @@ Shiny.addCustomMessageHandler('bw_closed', function(m) {
       if (!nzchar(cfg$model)) return(fail("Choose a model."))
       .bw_state$nl_cfg <- cfg[names(cfg) != "key"]                # pre-fills the dialog
       nl_cfg(cfg); shiny::removeModal()
-      run_nl(input$search)
+      run_nl(prepare = TRUE)                       # embed the variables now
+      run_nl(input$search)                         # (queued behind it)
     })
 
     matches <- shiny::reactive({

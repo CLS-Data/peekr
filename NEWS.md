@@ -7,6 +7,14 @@
   value labels, factor levels), never data values; the app reminds you to
   check this is allowed for your data. Needs the curl and jsonlite packages
   (now in Suggests).
+  Requests run in the background, so the app stays usable while the
+  variables are embedded (the first Ollama request can take a minute while
+  the model loads); the variables are embedded as soon as it is set up.
+* Open .dta, when the app is in a web browser rather than the RStudio or
+  Positron Viewer, uses the system file dialog and brings it to the front
+  (on macOS). The app says a dialog is open (it may still be behind the
+  window), and the button is disabled until it closes, so extra clicks no
+  longer open the dialog again.
 * The histogram has better default bins. Whole-number variables with up to
   100 distinct values get one bar per value; wider whole-number ranges get
   bars of an equal whole number of values; other variables get round break
