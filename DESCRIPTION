@@ -1,0 +1,28 @@
+Package: peekr
+Title: Browse Labelled Data Interactively
+Version: 0.1.0
+Authors@R: 
+    person("Liam", "Wright", email = "liam.wright@ucl.ac.uk", role = c("aut", "cre"))
+Description: An interactive, spreadsheet-style browser for data frames with
+    value labels, such as survey and cohort data read from '.dta' files with
+    'haven'. It is inspired by the Browse window of the 'Stata' statistical
+    package. The grid shows value labels or raw codes and pages through
+    millions of rows; variables can be searched by name, label and value
+    label; a details pane gives frequencies, histograms and summary
+    statistics, with options to set aside negative missing-value codes.
+    Runs in the 'RStudio' or 'Positron' Viewer without blocking the console,
+    and includes 'RStudio' add-ins. Not affiliated with or endorsed by
+    StataCorp LLC.
+License: MIT + file LICENSE
+URL: https://github.com/CLS-Data/peekr, https://cls-data.github.io/peekr/
+BugReports: https://github.com/CLS-Data/peekr/issues
+Encoding: UTF-8
+Depends: R (>= 4.1)
+Imports: shiny, miniUI, DT, haven, labelled, rstudioapi, rlang,
+    htmltools, tidyselect, later, httpuv, graphics, stats, tools, utils
+Suggests: knitr, rmarkdown, testthat (>= 3.0.0), tibble
+VignetteBuilder: knitr
+Config/testthat/edition: 3
+LazyData: true
+Roxygen: list(markdown = TRUE)
+RoxygenNote: 7.3.3

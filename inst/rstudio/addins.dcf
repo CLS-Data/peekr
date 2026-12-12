@@ -1,0 +1,9 @@
+Name: Browse data
+Description: Browse the selected data frame (or the one under the cursor). With nothing selected, opens an empty browser where you can load a .dta file.
+Binding: browse_addin
+Interactive: true
+
+Name: Browse .dta file
+Description: Pick a .dta file and browse it.
+Binding: browse_file_addin
+Interactive: true

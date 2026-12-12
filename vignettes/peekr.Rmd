@@ -1,0 +1,179 @@
+---
+title: "Getting started with peekr"
+output: rmarkdown::html_vignette
+vignette: >
+  %\VignetteIndexEntry{Getting started with peekr}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r, include = FALSE}
+knitr::opts_chunk$set(collapse = TRUE, comment = "#>")
+```
+
+peekr gives R a Browse window for labelled data: a fast data grid,
+a searchable variable list and a details pane with frequencies, histograms
+and summary statistics. It is designed for survey and cohort data, where
+variables carry value labels and negative codes stand for different kinds of
+missing answer.
+
+The browser is interactive, so the code that opens it is not run in this
+vignette. The screenshots show what you will see.
+
+## The example data
+
+The package includes `cohort_example`, a small, entirely simulated dataset in
+the style of a cohort study. Like many survey datasets it uses negative codes
+for missing values (-9 Refused, -8 Don't know, -1 Not applicable), and
+`income` also has tagged missing values (Stata's `.a`).
+
+```{r}
+library(peekr)
+print(tibble::as_tibble(cohort_example), n = 5)
+labelled::look_for(cohort_example, "smoking")
+```
+
+The same data are available as a `.dta` file:
+
+```{r}
+path <- system.file("extdata", "cohort_example.dta", package = "peekr")
+basename(path)
+```
+
+## Opening the browser
+
+```r
+browse(cohort_example)
+```
+
+![The browser in the light theme: a cell in the smoking column was clicked, so smoking is selected and its frequencies are shown](browse-light.jpg)
+
+The browser opens in the RStudio or Positron Viewer, or in your web browser
+elsewhere. By default it runs in the background, so the console stays free:
+you can keep working while it is open. Click **Done** or run `browse_close()`
+to close it. To get back data you opened in the browser (for example a file
+you dropped on it), use `browse_data()`.
+
+```r
+browse(file = path)     # read a .dta file and browse it
+df <- browse_data()     # the data currently in the browser
+browse_close()
+```
+
+`browse(df, background = FALSE)` (or `options(browse.background = FALSE)`)
+gives a classic gadget instead: the console waits until you click Done, and
+`browse()` returns the data.
+
+## The data grid
+
+The grid shows value labels with their codes, such as `[4] Daily`. Untick
+**Value labels** to see the raw codes. Missing values are shown as `.`, and
+tagged missing values as `.a`, `.b` and so on. Click a column header to sort.
+
+Clicking a cell (or a column header) selects that variable in the variable
+list and shows its details, without moving the grid. If several variables are
+selected, the selection is kept and the clicked variable is only brought into
+focus; Cmd-, Ctrl- or Shift-click adds it to or removes it from the selection.
+If the current search hides the variable, its details are shown anyway, with a
+note.
+Only the visible page is formatted and sent to the browser, so the grid stays
+quick with large datasets.
+
+## Finding variables
+
+The search box matches variable names, variable labels and value labels,
+and accepts regular expressions (`smok|wellb`). Tick **Show only matching
+columns in the grid** to narrow the grid as well.
+
+Click variables in the list to select them; click again to deselect. The grid
+jumps to the most recently selected variable and highlights it. Selections
+are kept when you change or clear the search, so you can find the items of a
+scale one search at a time. Then use **c("x", "y")** or **x, y** to copy the
+selected names, ready for `df[c("x", "y")]` or `select(x, y)`.
+
+Drag the bars between the panes to resize them (double-click a bar to reset);
+the sizes are remembered.
+
+## Variable details
+
+![The dark theme: a histogram of income with descriptive statistics](browse-dark.jpg)
+
+The details pane describes the variable selected last. For numeric variables
+it has three settings:
+
+- **Percent of** chooses the values behind the Percent column, the histogram
+  and the statistics. The default, *Excl. negative codes*, leaves out
+  negative values that have a value label (missing-value codes), but keeps
+  genuine negative values such as z-scores. *Values ≥ min* uses a minimum you
+  type; *All values* uses every non-missing value. Excluded values are still
+  listed, greyed, with their count and "% all". **Cum. %** (cumulative
+  percent) uses the same values and reaches 100 at the last value included.
+- **Auto / Freq / Hist** chooses between a frequency table and a histogram.
+  *Auto* shows a histogram when there are more than 30 distinct values.
+  Descriptive statistics (N, mean, SD, min, max and percentiles) appear under
+  the histogram, followed by the values it leaves out.
+- **Missing: NA / NA + codes** chooses whether the Missing count also
+  includes labelled negative codes, with a breakdown by code. Values that
+  haven treats as missing (`NA`, tagged `NA`, and SPSS-style user-defined
+  missing values) are always counted.
+
+## Themes
+
+The switch at the top right chooses a light (sun) or dark (moon) theme, or
+*Auto* (half circle), which follows the RStudio or Positron theme. The change
+is immediate, and the choice is remembered for next time.
+`browse(theme = "dark")` or `options(browse.theme = "light")` override the
+remembered choice.
+
+## Opening files
+
+**Open .dta** opens a file picker in the folder of the last file you opened.
+The folder is remembered across R sessions, in a small file under
+`tools::R_user_dir("peekr", "config")`; set
+`options(browse.remember_dir = FALSE)` to turn this off. **Reload** reads the
+file again from disk.
+
+You can also drag a `.dta` file onto the data pane. Web pages, including the
+RStudio and Positron Viewer, are never told where a dropped file is stored,
+so the browser receives a copy of its contents. Reload is therefore not
+available for a dropped file: use Open .dta if you want it.
+
+## Options
+
+Set defaults with `options()`, for example in `~/.Rprofile`:
+
+```r
+options(
+  browse.theme        = "auto",   # or "light", "dark"; default: last choice
+  browse.background   = TRUE,     # FALSE: blocking gadget
+  browse.percent_base = "auto",   # or "min", "all"
+  browse.percent_min  = 0,
+  browse.details_view = "auto",   # or "freq", "hist"
+  browse.missing      = "na",     # or "codes"
+  browse.remember_dir = TRUE
+)
+```
+
+## Add-ins and keyboard shortcuts
+
+Two add-ins are installed with the package:
+
+- **Browse data** browses the data frame selected in the editor (a name or an
+  expression such as `df[df$age > 30, ]`) or the name under the cursor. With
+  nothing selected, it opens an empty browser.
+- **Browse .dta file** opens a file picker and browses the chosen file.
+
+In **RStudio**, find them in the Addins menu. To add a shortcut, use
+Tools > Modify Keyboard Shortcuts and search for "Browse data".
+
+In **Positron**, run *R: Run RStudio Addin* from the Command Palette. For a
+shortcut, open *Preferences: Open Keyboard Shortcuts (JSON)* and add:
+
+```json
+{
+  "key": "cmd+alt+b",
+  "command": "workbench.action.executeCode.console",
+  "when": "editorTextFocus && editorLangId == r",
+  "args": { "langId": "r", "code": "peekr::browse_addin()", "focus": true }
+}
+```

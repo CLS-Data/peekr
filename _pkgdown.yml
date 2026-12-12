@@ -1,0 +1,24 @@
+url: https://cls-data.github.io/peekr/
+template:
+  bootstrap: 5
+reference:
+  - title: Browse data
+    contents:
+      - browse
+      - browse_data
+      - browse_close
+  - title: Add-ins
+    contents:
+      - browse_addin
+      - browse_file_addin
+  - title: Building blocks
+    contents:
+      - browse_app
+  - title: Data
+    contents:
+      - cohort_example
+articles:
+  - title: Get started
+    navbar: ~
+    contents:
+      - peekr

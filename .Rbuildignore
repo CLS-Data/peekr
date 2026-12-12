@@ -1,0 +1,13 @@
+^.*\.Rproj$
+^CODE_OF_CONDUCT\.md$
+^LICENSE\.md$
+^README\.Rmd$
+^\.RData$
+^\.Renviron$
+^\.Rhistory$
+^\.Rproj\.user$
+^\.github$
+^_pkgdown\.yml$
+^data-raw$
+^docs$
+^pkgdown$
